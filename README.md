@@ -1,88 +1,197 @@
-# geophone-sender
+# GeoSensor
 
-Simulates a live geophone. Runs independently of the Django/React project —
-put this folder anywhere, including on a different machine than the server.
+GeoSensor is a real-time geophone vibration monitoring, simulation, and data ingestion platform. It provides an end-to-end pipeline consisting of a Django ingestion and anomaly-detection backend, an interactive React single-page dashboard with real-time waveform visualization, and a versatile Python sender CLI for synthetic noise generation and historical CSV recording replay.
 
-## Setup
+---
 
+## Architecture Overview
+
+- **Backend (`geosensor/`)**: Built with Django. Provides high-throughput streaming ingest endpoints (`/api/live/ingest/` and `/api/v1/ingest`), performs peak vibration anomaly detection, and serves the pre-built React frontend directly.
+- **Frontend (`frontend/`)**: Modern web UI built with React 19, Vite, Tailwind CSS, Chart.js (`react-chartjs-2`), and Lucide icons. Features real-time waveform telemetry charting, client-side synthetic generators, CSV file stream replayers, and a live activity console.
+- **Standalone Sender (`sender/`)**: Independent Python CLI tool (`sender.py`) that simulates live hardware sensors by streaming batches of timestamped voltage readings over HTTP to the backend server.
+
+---
+
+## Project Structure
+
+```text
+GeoSensor/
+├── geosensor/           # Django backend (API, routing, views, tests)
+│   ├── settings.py
+│   ├── urls.py
+│   ├── views.py
+│   └── tests.py
+├── frontend/            # React + Vite + Tailwind CSS dashboard
+│   ├── src/             # Frontend source code (App.jsx, components)
+│   ├── dist/            # Built production distribution served by Django
+│   └── package.json
+├── sender/              # Standalone geophone stream simulator
+│   ├── sender.py        # Main sender CLI entry point
+│   ├── dummy_generator.py # Synthetic baseline noise & pulse generator
+│   └── csv_replay.py    # Historical CSV file & folder replay parser
+├── manage.py            # Django management CLI
+├── requirements.txt     # Python backend and sender dependencies
+└── package.json         # Root scripts for frontend build/dev
 ```
+
+---
+
+## Prerequisites
+
+- **Python**: 3.10+
+- **Node.js**: 18+ and `npm` (required only if modifying/rebuilding the frontend)
+
+---
+
+## Installation & Setup
+
+### 1. Python Environment & Dependencies
+
+Install the required Python packages:
+
+```bash
 pip install -r requirements.txt
 ```
 
-## Before you run it: the server needs to be reachable
+### 2. Running the Backend Server
 
-By default `manage.py runserver` only listens on `127.0.0.1`, which refuses
-connections from other machines. If the sender is running on a different
-computer than the Django server, start the server with:
+To start the Django server:
 
-```
+```bash
 python manage.py runserver 0.0.0.0:8000
 ```
 
-then use that machine's LAN IP (e.g. `192.168.1.20`), not `127.0.0.1`, as
-`--api-url` below. If the sender runs on the *same* machine as the server,
-`http://127.0.0.1:8000` is fine as-is.
+> **Note on Network Access:** Binding to `0.0.0.0:8000` allows the server to accept connections from external devices or other computers on your local network (e.g. `http://192.168.1.X:8000`). If running locally on the same machine, `http://127.0.0.1:8000` can be used.
 
-## Dummy mode — generate synthetic data
+### 3. Accessing the Dashboard
 
-Sends continuous baseline noise, with an optional periodic synthetic event
-injected so you can see the detector and predictions actually trigger:
+Once the backend is running, open your web browser and navigate to:
 
+```text
+http://localhost:8000/
 ```
-python sender.py --mode dummy \
+
+The Django server will automatically serve the built frontend application from `frontend/dist`.
+
+---
+
+## Frontend Development (Optional)
+
+If you wish to develop or modify the React dashboard:
+
+```bash
+# Install frontend dependencies
+npm --prefix frontend install
+
+# Start Vite live-reload dev server (runs on port 5173 by default)
+npm run dev
+
+# Build production bundle into frontend/dist
+npm run build
+```
+
+---
+
+## Python Sender Simulator (`sender/sender.py`)
+
+The sender can run locally or on a separate machine to stream telemetry into the backend.
+
+### Dummy Mode — Synthetic Signal Generation
+
+Generates continuous baseline geophone noise and periodically injects synthetic high-vibration events:
+
+```bash
+python sender/sender.py --mode dummy \
   --api-url http://127.0.0.1:8000 \
-  --device-id laptop-1 \
+  --device-id sensor-01 \
   --event-every 30 \
   --event-amplitude 80 \
   --event-duration 2
 ```
 
-Runs until you press Ctrl+C. `--event-every 30` injects a synthetic event
-roughly every 30 seconds; leave it out for pure quiet baseline.
+- `--event-every 30`: Injects a synthetic anomaly event every 30 seconds (omit for baseline noise only).
+- `--event-amplitude`: Amplitude multiplier for synthetic event peaks (default: `80.0`).
+- `--event-duration`: Duration of the synthetic pulse in seconds (default: `2.0`).
 
-## CSV mode — replay real recordings
+### CSV Mode — Historical Data Replay
 
-Replays existing per-minute CSVs (the same `timestamp,raw,voltage` format
-the real sensor produces) as if they were arriving live right now:
+Replays recorded CSV sensor files (with `timestamp,raw,voltage` columns) as a live stream:
 
-```
-python sender.py --mode csv \
+```bash
+# Replay an entire folder of CSV files in chronological order
+python sender/sender.py --mode csv \
   --folder ./sample_csvs \
   --api-url http://127.0.0.1:8000 \
-  --device-id laptop-1 \
-  --speed 4
+  --device-id sensor-01 \
+  --speed 2
+
+# Or replay a single CSV file
+python sender/sender.py --mode csv \
+  --file path/to/sample.csv \
+  --api-url http://127.0.0.1:8000 \
+  --device-id sensor-01 \
+  --speed 1
 ```
 
-`--file path/to/one.csv` replays a single file instead of a folder.
-`--speed` is a playback multiplier — `4` replays four times faster than the
-original recording, `1` replays at real time. Stops automatically once every
-sample has been sent.
+- `--speed`: Playback speed multiplier (`1.0` = real-time, `2.0` = 2x speed, `4.0` = 4x speed).
 
-## Options common to both modes
+### Common Sender CLI Flags
 
-| Flag | Meaning |
-|---|---|
-| `--device-id` | Identifies this sender's stream; the frontend polls by this id. Any string, just keep it consistent between runs you want treated as one continuous stream. |
-| `--location-id` | Optional numeric id of an existing `Location`, from `/api/locations/`. |
-| `--api-key` | Only needed if the server has `LIVE_INGEST_API_KEY` set. |
-| `--rate-hz` | Samples per second (default 194, matching the real sensor). |
-| `--batch-seconds` | How much data to bundle into each request (default 1s). |
+| Parameter | Description | Default |
+|---|---|---|
+| `--mode` | Simulation mode: `dummy` or `csv` (required) | — |
+| `--api-url` | Base URL of Django server (e.g. `http://127.0.0.1:8000`) | Required |
+| `--device-id` | Device identifier string | Required |
+| `--location-id` | Optional integer location ID | `None` |
+| `--rate-hz` | Sampling frequency in Hz | `194.0` |
+| `--batch-seconds` | Batch duration sent per HTTP request | `1.0` |
+| `--api-key` | Optional `X-Device-Key` header authentication | `None` |
 
-## What you'll see
+---
 
-Each sent batch prints a line like:
+## Ingestion API Reference
 
+### `POST /api/live/ingest/` (or `/api/v1/ingest`)
+
+Receives batch readings from physical devices or software simulators.
+
+#### Request Payload
+```json
+{
+  "device_id": "sensor-01",
+  "location_id": 10,
+  "samples": [
+    { "t": 1727000000000.0, "v": 1.25 },
+    { "t": 1727000000005.1, "v": 85.30 }
+  ]
+}
 ```
-sent 194 samples (batch 42)
+
+#### Response Payload
+```json
+{
+  "status": "success",
+  "batch_id": 42,
+  "device_id": "sensor-01",
+  "received_samples": 2,
+  "events": [
+    {
+      "start_time": 1727000000005.1,
+      "end_time": 1727000001005.1,
+      "peak_score": 85.3,
+      "predicted_label": "High Vibration Anomaly",
+      "predicted_confidence": 0.88
+    }
+  ]
+}
 ```
 
-and when the server's rolling detector flags something:
+---
 
-```
-sent 194 samples (batch 61), 1 event(s) detected
-  -> event 1727000030120-1727000032050ms, score 9.3, predicted: Natural Rockfall (74%)
-```
+## Running Tests
 
-If no classifier has been trained yet, `predicted` will show `unclassified`
-— that's expected; the detector still flags the event, it just has no
-trained model yet to label it with.
+Run backend unit and integration tests:
+
+```bash
+python manage.py test
+```
