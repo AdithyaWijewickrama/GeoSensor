@@ -3,11 +3,11 @@
 the GeoPhone Batch Analyzer's live ingestion endpoint (/api/live/ingest/).
 
 Examples:
-    python sender.py --mode dummy --api-url http://192.168.1.20:8000 \\
+    python sender.py --mode dummy --api-url http://192.168.1.20:8001 \\
         --device-id laptop-1 --event-every 30
 
     python sender.py --mode csv --folder ./sample_csvs \\
-        --api-url http://192.168.1.20:8000 --device-id laptop-1 --speed 4
+        --api-url http://192.168.1.20:8001 --device-id laptop-1 --speed 4
 """
 import argparse
 import glob
@@ -23,14 +23,14 @@ from dummy_generator import DummyGenerator
 from csv_replay import CsvReplaySource
 
 BATCH_SECONDS_DEFAULT = 1.0
-SAMPLE_RATE_HZ_DEFAULT = 194.0
+SAMPLE_RATE_HZ_DEFAULT = 185.0  # matches the real sensor's observed rate; values are in millivolts (mV)
 
 
 def parse_args():
     """Parses command-line arguments for both dummy and CSV replay modes."""
     p = argparse.ArgumentParser(description='Send live geophone data to the ingestion API.')
     p.add_argument('--mode', choices=['dummy', 'csv'], required=True)
-    p.add_argument('--api-url', required=True, help='Base URL of the Django server, e.g. http://192.168.1.20:8000')
+    p.add_argument('--api-url', required=True, help='Base URL of the Django server, e.g. http://192.168.1.20:8001')
     p.add_argument('--device-id', required=True)
     p.add_argument('--location-id', type=int, default=None)
     p.add_argument('--api-key', default=None, help='Value for the X-Device-Key header, if the server requires one')

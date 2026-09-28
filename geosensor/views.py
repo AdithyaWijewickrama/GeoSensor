@@ -29,8 +29,9 @@ def ingest_view(request):
 
     device_id = data.get('device_id', 'unknown')
     location_id = data.get('location_id')
-    samples = data.get('samples', [])
+    samples = data.get('samples', [])  # each {'t': ms, 'v': millivolts}
     value = data.get('value')
+    threshold = data.get('threshold', 50.0)  # millivolts; real recorded impacts peak ~50-120mV
 
     events = []
     # If samples or value passed, perform simple peak detection
@@ -38,7 +39,7 @@ def ingest_view(request):
         for s in samples:
             v = s.get('v', 0.0)
             t = s.get('t', time.time() * 1000.0)
-            if abs(v) > 50.0:
+            if abs(v) > threshold:
                 events.append({
                     'start_time': t,
                     'end_time': t + 1000,
@@ -47,7 +48,7 @@ def ingest_view(request):
                     'predicted_confidence': 0.88,
                 })
     elif value is not None:
-        if abs(value) > 75.0:
+        if abs(value) > threshold:
             events.append({
                 'start_time': time.time() * 1000,
                 'end_time': time.time() * 1000 + 1000,

@@ -58,17 +58,17 @@ pip install -r requirements.txt
 To start the Django server:
 
 ```bash
-python manage.py runserver 0.0.0.0:8000
+python manage.py runserver 0.0.0.0:8001
 ```
 
-> **Note on Network Access:** Binding to `0.0.0.0:8000` allows the server to accept connections from external devices or other computers on your local network (e.g. `http://192.168.1.X:8000`). If running locally on the same machine, `http://127.0.0.1:8000` can be used.
+> **Note on Network Access:** Binding to `0.0.0.0:8001` allows the server to accept connections from external devices or other computers on your local network (e.g. `http://192.168.1.X:8001`). If running locally on the same machine, `http://127.0.0.1:8001` can be used.
 
 ### 3. Accessing the Dashboard
 
 Once the backend is running, open your web browser and navigate to:
 
 ```text
-http://localhost:8000/
+http://localhost:8001/
 ```
 
 The Django server will automatically serve the built frontend application from `frontend/dist`.
@@ -102,7 +102,7 @@ Generates continuous baseline geophone noise and periodically injects synthetic 
 
 ```bash
 python sender/sender.py --mode dummy \
-  --api-url http://127.0.0.1:8000 \
+  --api-url http://127.0.0.1:8001 \
   --device-id sensor-01 \
   --event-every 30 \
   --event-amplitude 80 \
@@ -121,14 +121,14 @@ Replays recorded CSV sensor files (with `timestamp,raw,voltage` columns) as a li
 # Replay an entire folder of CSV files in chronological order
 python sender/sender.py --mode csv \
   --folder ./sample_csvs \
-  --api-url http://127.0.0.1:8000 \
+  --api-url http://127.0.0.1:8001 \
   --device-id sensor-01 \
   --speed 2
 
 # Or replay a single CSV file
 python sender/sender.py --mode csv \
   --file path/to/sample.csv \
-  --api-url http://127.0.0.1:8000 \
+  --api-url http://127.0.0.1:8001 \
   --device-id sensor-01 \
   --speed 1
 ```
@@ -140,7 +140,7 @@ python sender/sender.py --mode csv \
 | Parameter | Description | Default |
 |---|---|---|
 | `--mode` | Simulation mode: `dummy` or `csv` (required) | — |
-| `--api-url` | Base URL of Django server (e.g. `http://127.0.0.1:8000`) | Required |
+| `--api-url` | Base URL of Django server (e.g. `http://127.0.0.1:8001`) | Required |
 | `--device-id` | Device identifier string | Required |
 | `--location-id` | Optional integer location ID | `None` |
 | `--rate-hz` | Sampling frequency in Hz | `194.0` |
