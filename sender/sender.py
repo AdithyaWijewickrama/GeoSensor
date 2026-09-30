@@ -32,7 +32,7 @@ def parse_args():
     p.add_argument('--mode', choices=['dummy', 'csv'], required=True)
     p.add_argument('--api-url', required=True, help='Base URL of the Django server, e.g. http://192.168.1.20:8001')
     p.add_argument('--device-id', required=True)
-    p.add_argument('--location-id', type=int, default=None)
+    p.add_argument('--location-id', type=int, default=1)
     p.add_argument('--api-key', default=None, help='Value for the X-Device-Key header, if the server requires one')
     p.add_argument('--rate-hz', type=float, default=SAMPLE_RATE_HZ_DEFAULT)
     p.add_argument('--batch-seconds', type=float, default=BATCH_SECONDS_DEFAULT)

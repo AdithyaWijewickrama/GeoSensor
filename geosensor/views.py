@@ -5,9 +5,14 @@ import mimetypes
 from django.http import JsonResponse, HttpResponse, Http404
 from django.views.decorators.csrf import csrf_exempt
 from django.conf import settings
+from dotenv import load_dotenv
+
+load_dotenv()
 
 _batch_counter = 0
 _recent_samples = []
+
+LIVE_INGEST_API_KEY=os.environ.get('LIVE_INGEST_API_KEY')
 
 @csrf_exempt
 def ingest_view(request):
@@ -28,6 +33,7 @@ def ingest_view(request):
     batch_id = _batch_counter
 
     device_id = data.get('device_id', 'unknown')
+
     location_id = data.get('location_id')
     samples = data.get('samples', [])  # each {'t': ms, 'v': millivolts}
     value = data.get('value')

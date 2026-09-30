@@ -215,7 +215,9 @@ export default function App() {
           location_id: locationId,
           threshold: threshold,
           value: Number(lastVal.toFixed(4)),
+          voltage: Number(lastVal.toFixed(4)),
           type: 'sensor_reading',
+          file: 'dummy_generator.py',
           samples: samples
         }, 'Dummy Generator');
       }, dummyInterval);
@@ -267,6 +269,8 @@ export default function App() {
             threshold: threshold,
             file: csvFile?.name || 'data.csv',
             value: Number(lastVal.toFixed(4)),
+            voltage: Number(lastVal.toFixed(4)),
+            type: 'sensor_reading',
             samples: batch
           }, 'CSV Replay');
         }
@@ -385,7 +389,12 @@ export default function App() {
         const timeIndex = header.findIndex(h => h.includes('timestamp') || h === 't');
         // Look specifically for a 'voltage' column; 'raw' is ADC counts, not a voltage,
         // and must never be picked here (that was the original bug).
-        let voltIndex = header.findIndex(h => h.includes('voltage') || h.includes('volt'));
+        let voltIndex = header.findIndex(h => h === 'voltage' || h === 'volt');
+        if (voltIndex === -1) voltIndex = header.findIndex(h => h.includes('voltage') || h.includes('volt'));
+        if (voltIndex === -1) {
+          // Fallback: first column that isn't time or raw
+          voltIndex = header.findIndex(h => !h.includes('time') && h !== 't' && h !== 'raw');
+        }
         if (voltIndex === -1) voltIndex = header.length - 1;
 
         for (let i = 1; i < lines.length; i++) {
