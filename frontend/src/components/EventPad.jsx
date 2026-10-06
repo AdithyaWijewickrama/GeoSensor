@@ -49,6 +49,9 @@ export default function EventPad({ types, running, config, onTrigger, onConfig }
       accent="text-amber-400"
       right={<span className="text-[11px] text-slate-500">{running ? 'adds to the running stream' : 'start the sensor first'}</span>}
     >
+      {!types.length && (
+        <p className="text-xs text-slate-500 mb-2">Loading event types from the backend… (is Django running on port 8001?)</p>
+      )}
       <div className="grid grid-cols-2 sm:grid-cols-3 2xl:grid-cols-4 gap-2">
         {types.map((t) => {
           const Icon = ICONS[t.type] || Zap;

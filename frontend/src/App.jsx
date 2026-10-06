@@ -49,9 +49,26 @@ export default function App() {
   const pending = useRef({});
   const timer = useRef(null);
 
+  // The event types and sensor facts come from Django. If the page loads before
+  // Django answers (npm run dev started first, or Django reloading), keep
+  // retrying instead of leaving the event injector empty.
   useEffect(() => {
-    api.info().then(setInfo).catch(() => {});
-  }, []);
+    if (info || !online) return undefined;
+    let alive = true;
+    let retry;
+    const load = () =>
+      api
+        .info()
+        .then((data) => alive && setInfo(data))
+        .catch(() => {
+          if (alive) retry = setTimeout(load, 2000);
+        });
+    load();
+    return () => {
+      alive = false;
+      clearTimeout(retry);
+    };
+  }, [info, online]);
 
   useEffect(() => {
     if (state?.mode === 'replay') setSource('replay');
