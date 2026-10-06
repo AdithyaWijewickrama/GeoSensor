@@ -5,12 +5,12 @@ const POLL_MS = 200;
 const KEEP_MS = 125_000; // sample time kept client-side (the scope shows up to 120 s)
 
 /**
- * Polls the twin and keeps a rolling copy of its stream.
+ * Polls one sensor (by slot) and keeps a rolling copy of its stream.
  *
  * Samples live in a ref (they change five times a second and would be costly
  * as React state); `frame` bumps whenever new samples arrive so canvases redraw.
  */
-export function useTwin() {
+export function useTwin(slot) {
   const [state, setState] = useState(null);
   const [events, setEvents] = useState([]);
   const [logs, setLogs] = useState([]);
@@ -20,6 +20,15 @@ export function useTwin() {
   const cursors = useRef({ seq: null, events: 0, logs: 0 });
 
   useEffect(() => {
+    // A different sensor: start from scratch.
+    buf.current = { t: [], v: [] };
+    cursors.current = { seq: null, events: 0, logs: 0 };
+    setState(null);
+    setEvents([]);
+    setLogs([]);
+    setFrame((f) => f + 1);
+    if (!slot) return undefined;
+    api.useSensor(slot);
     let alive = true;
     let timer;
 
@@ -56,8 +65,9 @@ export function useTwin() {
         c.events = s.event_seq;
         c.logs = s.log_seq;
         setState(s);
-      } catch {
-        if (alive) setOnline(false);
+      } catch (err) {
+        // Only a network failure means the backend is down; 4xx answers come from a live server.
+        if (alive) setOnline(err?.status !== undefined);
       }
       if (alive) timer = setTimeout(tick, POLL_MS);
     };
@@ -66,7 +76,7 @@ export function useTwin() {
       alive = false;
       clearTimeout(timer);
     };
-  }, []);
+  }, [slot]);
 
   const clearLogs = () => setLogs([]);
   return { state, events, logs, online, frame, buffer: buf, clearLogs };

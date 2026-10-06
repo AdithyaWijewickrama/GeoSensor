@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Activity, Cpu, Waves, Terminal, ListTree, Square, Play, FileSpreadsheet, Radio as RadioIcon, WifiOff,
+  Activity, Cpu, Waves, Terminal, ListTree, Square, Play, FileSpreadsheet, Radio as RadioIcon, WifiOff, LogOut,
 } from 'lucide-react';
 import { api } from './api';
 import { useTwin } from './useTwin';
@@ -10,6 +10,8 @@ import Spectrogram from './components/Spectrogram';
 import EventPad from './components/EventPad';
 import ReplayPanel from './components/ReplayPanel';
 import LinkPanel from './components/LinkPanel';
+import Login from './components/Login';
+import SensorBar, { ControlStrip } from './components/SensorBar';
 import { Panel, Readout, Led, Segmented } from './components/ui';
 
 const WINDOWS = [5, 10, 30, 60, 120];
@@ -33,12 +35,46 @@ function uptime(ms) {
 }
 
 /**
- * GeoSensor: a digital twin of the rail-side geophone logger. The twin itself
- * runs in the Django backend; this page shows what the sensor "sees" and lets
- * you drive it: live synthesis, replay of recorded CSVs, and injected events.
+ * GeoSensor: digital twins of the rail-side geophone logger. The twins run in
+ * the Django backend. When GeoPhone sign-in is configured, only GeoPhone users
+ * get past the login screen.
  */
 export default function App() {
-  const { state, events, logs, online, frame, buffer, clearLogs } = useTwin();
+  const [auth, setAuth] = useState(null);
+  const [slot, setSlot] = useState(null);
+
+  const check = useCallback(() => {
+    api
+      .authConfig()
+      .then(setAuth)
+      .catch(() => setTimeout(check, 2000));
+  }, []);
+
+  useEffect(() => {
+    check();
+    api.setUnauthorizedHandler(() => setAuth((a) => (a ? { ...a, user: null } : a)));
+  }, [check]);
+
+  if (!auth) {
+    return <div className="min-h-screen bg-slate-950 flex items-center justify-center text-sm text-slate-500">Connecting to GeoSensor…</div>;
+  }
+  if (auth.auth_required && !auth.user) {
+    return <Login clientId={auth.google_client_id} onSignedIn={(user) => setAuth((a) => ({ ...a, user }))} />;
+  }
+  const signOut = async () => {
+    await api.signOut().catch(() => {});
+    setSlot(null);
+    check();
+  };
+  return <Dashboard key={slot || 'none'} slot={slot} onSelect={setSlot} user={auth.auth_required ? auth.user : null} onSignOut={signOut} />;
+}
+
+/**
+ * One sensor's view: what it "sees" and, for whoever controls it, the controls:
+ * live synthesis, replay of recorded CSVs, and injected events.
+ */
+function Dashboard({ slot, onSelect, user, onSignOut }) {
+  const { state, events, logs, online, frame, buffer, clearLogs } = useTwin(slot);
   const [info, setInfo] = useState(null);
   const [localLogs, setLocalLogs] = useState([]);
   const [overrides, setOverrides] = useState({});
@@ -134,6 +170,8 @@ export default function App() {
   const trigger = (type, gain, duration) =>
     api.trigger(type, gain, duration).catch((err) => note(`Event not injected: ${err.message}`, 'error'));
 
+  const sensor = state?.sensor;
+  const canControl = !!sensor?.controlled_by_me;
   const mode = state?.mode || 'idle';
   const running = mode !== 'idle';
   const stats = state?.stats || {};
@@ -168,7 +206,7 @@ export default function App() {
             <div className="min-w-0">
               <h1 className="text-xl font-bold text-slate-100 leading-tight">GeoSensor</h1>
               <p className="text-xs text-slate-500 truncate">
-                Digital twin of the SNL097.560km rail-side geophone · <span className="font-mono">{config.device_id || '—'}</span>
+                Geophone digital twin · <span className="font-mono">{config.device_id || '—'}</span>
               </p>
             </div>
           </div>
@@ -185,7 +223,7 @@ export default function App() {
                 <span className="font-mono normal-case font-normal text-slate-400">{uptime(state.server_time - state.started_at)}</span>
               )}
             </span>
-            {running && (
+            {running && canControl && (
               <button
                 type="button"
                 onClick={stop}
@@ -194,12 +232,24 @@ export default function App() {
                 <Square className="w-3 h-3 fill-current" /> Stop sensor
               </button>
             )}
+            {user && (
+              <span className="flex items-center gap-2 text-xs text-slate-400 pl-1">
+                {user.picture && <img src={user.picture} alt="" className="w-6 h-6 rounded-full" referrerPolicy="no-referrer" />}
+                <span className="hidden sm:inline max-w-[140px] truncate">{user.name}</span>
+                <button type="button" title="Sign out" onClick={onSignOut} className="p-1 rounded hover:text-slate-200">
+                  <LogOut className="w-4 h-4" />
+                </button>
+              </span>
+            )}
           </div>
         </header>
 
-        {/* Sensor + scope */}
-        <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
-          <Panel title="Sensor" icon={Cpu} accent="text-emerald-400" className="xl:col-span-3">
+        <SensorBar selected={slot} onSelect={onSelect} current={sensor} onLog={note} />
+        <ControlStrip sensor={sensor} onLog={note} />
+
+        {/* Sensor + scope. On phones only the signal shows here, pinned to the top while you scroll to the controls. */}
+        <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 max-lg:sticky max-lg:top-0 max-lg:z-30">
+          <Panel title="Sensor" icon={Cpu} accent="text-emerald-400" className="xl:col-span-3 max-lg:hidden">
             <div className="grid grid-cols-2 gap-2">
               <Readout label="Sample rate" value={stats.rate_hz ? stats.rate_hz.toFixed(1) : '—'} unit="Hz" sub="jittered, like the logger" />
               <Readout label="Noise / RMS 1 s" value={stats.rms_mv != null && running ? formatMv(stats.rms_mv) : '—'} sub={device ? `floor ${device.baseline_rms_uv} µV` : ''} />
@@ -241,16 +291,27 @@ export default function App() {
           <Panel
             title="Geophone signal"
             icon={Waves}
-            className="xl:col-span-9"
+            className="xl:col-span-9 max-lg:!bg-slate-900 max-lg:shadow-2xl max-lg:shadow-black max-lg:rounded-t-none"
             right={
               <div className="flex flex-wrap items-center gap-1.5 justify-end">
                 <Segmented value={windowS} options={WINDOWS.map((w) => ({ value: w, label: `${w}s` }))} onChange={setWindowS} />
-                <Segmented value={scale} options={SCALES} onChange={setScale} />
-                <Segmented value={units} options={[{ value: 'mV', label: 'mV' }, { value: 'counts', label: 'counts' }]} onChange={setUnits} />
+                <span className="hidden sm:contents">
+                  <Segmented value={scale} options={SCALES} onChange={setScale} />
+                  <Segmented value={units} options={[{ value: 'mV', label: 'mV' }, { value: 'counts', label: 'counts' }]} onChange={setUnits} />
+                </span>
               </div>
             }
           >
-            <div className="h-[300px]">
+            {/* Phones: the Sensor panel is hidden, so its key readouts ride along here. */}
+            <div className="lg:hidden flex justify-between gap-2 text-[11px] font-mono text-slate-400 mb-1.5">
+              <span>{stats.rate_hz ? `${stats.rate_hz.toFixed(0)} Hz` : '— Hz'}</span>
+              <span>rms {running && stats.rms_mv != null ? formatMv(stats.rms_mv) : '—'}</span>
+              <span className={(stats.peak_1s_mv || 0) > (config.threshold_mv || 0.1) ? 'text-amber-300' : ''}>
+                peak {running ? formatMv(stats.peak_1s_mv || 0) : '—'}
+              </span>
+              {stats.clipped ? <span className="text-red-300">clip {stats.clipped}</span> : null}
+            </div>
+            <div className="h-[170px] sm:h-[300px]">
               <Scope
                 buffer={buffer}
                 frame={frame}
@@ -262,10 +323,10 @@ export default function App() {
                 device={device}
               />
             </div>
-            <div className="h-[150px] mt-3">
+            <div className="h-[70px] sm:h-[150px] mt-2 sm:mt-3">
               <Spectrogram buffer={buffer} frame={frame} windowS={windowS} fs={fs} />
             </div>
-            <div className="flex flex-wrap gap-x-4 gap-y-1 mt-2 text-[11px] text-slate-500">
+            <div className="hidden sm:flex flex-wrap gap-x-4 gap-y-1 mt-2 text-[11px] text-slate-500">
               <span><span className="inline-block w-3 h-0.5 bg-sky-400 align-middle mr-1" />signal</span>
               <span><span className="inline-block w-3 border-t border-dashed border-yellow-400 align-middle mr-1" />on-board trigger level</span>
               <span><span className="text-yellow-400">▲</span> on-board trigger</span>
@@ -276,7 +337,8 @@ export default function App() {
           </Panel>
         </div>
 
-        {/* Controls */}
+        {/* Controls: only the sensor's controller can use them; everyone else watches. */}
+        <fieldset disabled={!canControl} className={`min-w-0 border-0 p-0 m-0 ${canControl ? '' : 'opacity-60'}`}>
         <div className="grid grid-cols-1 lg:grid-cols-2 xl:grid-cols-12 gap-4">
           <Panel
             title="Signal source"
@@ -331,11 +393,11 @@ export default function App() {
             )}
           </Panel>
 
-          <div className="xl:col-span-4">
+          <div className="xl:col-span-4 max-lg:order-first">
             <EventPad types={info?.event_types || []} running={running} config={config} onTrigger={trigger} onConfig={onConfig} />
           </div>
           <div className="xl:col-span-3">
-            <LinkPanel config={config} link={state?.link} device={device} onConfig={onConfig} onLog={note} />
+            <LinkPanel config={config} link={state?.link} device={{ ...device, key_configured: !!state?.key_source }} onConfig={onConfig} onLog={note} />
           </div>
 
           <Panel title="Event timeline" icon={ListTree} accent="text-pink-400" className="xl:col-span-7">
@@ -378,6 +440,7 @@ export default function App() {
             </div>
           </Panel>
         </div>
+        </fieldset>
 
         {/* Console */}
         <section className="bg-black rounded-xl border border-slate-800 overflow-hidden flex flex-col h-52 font-mono text-xs">

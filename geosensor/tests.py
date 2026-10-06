@@ -3,6 +3,7 @@ import os
 import shutil
 import tempfile
 import time
+from unittest import mock
 
 from django.test import TestCase, Client, override_settings
 
@@ -185,7 +186,7 @@ class TwinTests(TestCase):
         cfg = self.twin.update_config({'sensor_key': 'gph_abcdefghijklmnopqrstuvwxyz'})
         self.assertNotIn('sensor_key', cfg)
         self.assertEqual(cfg['sensor_key_hint'], 'gph_ab…wxyz')
-        self.assertEqual(self.twin.device()['key_source'], 'sensor')
+        self.assertEqual(self.twin.state()['key_source'], 'sensor')
         self.assertIsNone(self.twin.update_config({'sensor_key': ''})['sensor_key_hint'])
 
 
@@ -193,7 +194,7 @@ class LibraryTests(TestCase):
     def setUp(self):
         self.data = tempfile.mkdtemp()
         self.uploads = tempfile.mkdtemp()
-        self.ctx = override_settings(GEOSENSOR_DATA_DIR=self.data, GEOSENSOR_UPLOAD_DIR=self.uploads)
+        self.ctx = override_settings(GEOSENSOR_DATA_DIR=self.data, GEOSENSOR_UPLOAD_DIR=self.uploads, GEOPHONE_URL='')
         self.ctx.enable()
 
     def tearDown(self):
@@ -227,3 +228,193 @@ class LibraryTests(TestCase):
                            content_type='application/json')
         self.assertEqual(resp.status_code, 200)
         self.assertFalse(os.path.exists(os.path.join(self.uploads, 'my_run.csv')))
+
+
+def _json(client, url, data=None):
+    return client.post(url, json.dumps(data or {}), content_type='application/json')
+
+
+def _reset_hub():
+    from geosensor import hub
+    if hub._hub:
+        for s in list(hub._hub.sensors.values()):
+            s.twin.stop()
+    hub._hub = None
+
+
+@override_settings(GEOPHONE_URL='', GEOSENSOR_DESTINATION='', LIVE_INGEST_API_KEY=None)
+class SensorApiLocalModeTests(TestCase):
+    """Without GEOPHONE_URL there is no sign-in; sensors are local test streams."""
+
+    def setUp(self):
+        _reset_hub()
+        self.client = Client()
+
+    def tearDown(self):
+        _reset_hub()
+
+    def test_drive_a_sensor_end_to_end(self):
+        sensors = self.client.get('/api/sensors/').json()['sensors']
+        self.assertEqual(len(sensors), 1)
+        slot = sensors[0]['slot']
+        # Controls need the claim.
+        self.assertEqual(_json(self.client, f'/api/sensors/{slot}/start/', {'mode': 'live'}).status_code, 409)
+        self.assertEqual(_json(self.client, f'/api/sensors/{slot}/claim/').status_code, 200)
+        self.assertEqual(_json(self.client, f'/api/sensors/{slot}/start/', {'mode': 'live'}).status_code, 200)
+        self.assertEqual(_json(self.client, f'/api/sensors/{slot}/trigger/', {'type': 'blast'}).status_code, 200)
+        time.sleep(0.4)
+        state = self.client.get(f'/api/sensors/{slot}/state/').json()
+        self.assertEqual(state['mode'], 'live')
+        self.assertTrue(state['sensor']['controlled_by_me'])
+        self.assertTrue(state['samples']['t'])
+
+    def test_parallel_test_streams(self):
+        self.client.get('/api/sensors/')
+        a = _json(self.client, '/api/sensors/add/').json()['slot']
+        b = _json(self.client, '/api/sensors/add/').json()['slot']
+        for slot in (a, b):
+            self.assertEqual(_json(self.client, f'/api/sensors/{slot}/start/', {'mode': 'live'}).status_code, 200)
+        time.sleep(0.4)
+        listed = {s['slot']: s for s in self.client.get('/api/sensors/').json()['sensors']}
+        self.assertEqual(listed[a]['mode'], 'live')
+        self.assertEqual(listed[b]['mode'], 'live')
+        self.assertNotEqual(listed[a]['device_id'], listed[b]['device_id'])
+        self.assertEqual(_json(self.client, f'/api/sensors/{b}/remove/').status_code, 200)
+        self.assertNotIn(b, {s['slot'] for s in self.client.get('/api/sensors/').json()['sensors']})
+
+    def test_unknown_sensor(self):
+        self.assertEqual(self.client.get('/api/sensors/nope/state/').status_code, 404)
+
+
+class ClaimTests(TestCase):
+    def setUp(self):
+        from geosensor.hub import SensorHub
+        self.hub = SensorHub()
+        self.sensor = self.hub.add_virtual()
+        self.alice = {'email': 'alice@x', 'name': 'Alice'}
+        self.bob = {'email': 'bob@x', 'name': 'Bob'}
+
+    def tearDown(self):
+        self.sensor.twin.stop()
+
+    def test_one_controller_at_a_time_and_claims_lapse(self):
+        from geosensor import hub as hubmod
+        from geosensor.hub import ClaimError
+        self.hub.claim(self.sensor.slot, self.alice)
+        with self.assertRaises(ClaimError):
+            self.hub.claim(self.sensor.slot, self.bob)
+        with self.assertRaises(ClaimError):
+            self.hub.require_control(self.sensor.slot, self.bob)
+        # Bob can still watch.
+        self.assertEqual(self.sensor.summary('bob@x')['controller']['name'], 'Alice')
+        # Alice goes quiet for longer than the TTL: the claim lapses and Bob can take over.
+        self.sensor.heartbeat -= hubmod.CLAIM_TTL_S + 1
+        self.hub.claim(self.sensor.slot, self.bob)
+        self.assertEqual(self.sensor.owner['email'], 'bob@x')
+
+    def test_release(self):
+        self.hub.claim(self.sensor.slot, self.alice)
+        self.hub.release(self.sensor.slot, self.alice)
+        self.hub.claim(self.sensor.slot, self.bob)
+
+
+class _Resp:
+    def __init__(self, status, body, cookies=None):
+        import requests
+        self.status_code = status
+        self.ok = status < 400
+        self._body = body
+        self.cookies = requests.cookies.RequestsCookieJar()
+        for k, v in (cookies or {}).items():
+            self.cookies.set(k, v)
+
+    def json(self):
+        return self._body
+
+    def raise_for_status(self):
+        if not self.ok:
+            import requests
+            raise requests.HTTPError(str(self.status_code))
+
+
+GEOPHONE_SENSORS = [
+    {'id': 3, 'device_id': 'snl097-560', 'name': 'SNL097.560km', 'location_id': 1, 'location_name': 'Kaikoura',
+     'is_active': True, 'registered': True, 'has_key': True},
+    {'id': None, 'device_id': 'someone-else', 'registered': False},
+]
+
+
+@override_settings(GEOPHONE_URL='https://geophone.test', GOOGLE_CLIENT_ID='cid', GEOSENSOR_DESTINATION='')
+class GeoPhoneSignInTests(TestCase):
+    def setUp(self):
+        _reset_hub()
+        self.client = Client()
+
+    def tearDown(self):
+        _reset_hub()
+
+    def sign_in(self):
+        user = {'email': 'Alice@Example.com', 'name': 'Alice A', 'avatar_url': None}
+        reply = _Resp(200, {'status': 'success', 'user': user}, {'sessionid': 'gp-s'})
+        with mock.patch('geosensor.auth.requests.post', return_value=reply) as post:
+            resp = _json(self.client, '/api/auth/google/', {'credential': 'tok'})
+        return resp, post
+
+    def test_everything_needs_sign_in(self):
+        cfg = self.client.get('/api/auth/config/').json()
+        self.assertTrue(cfg['auth_required'])
+        self.assertEqual(cfg['google_client_id'], 'cid')
+        self.assertIsNone(cfg['user'])
+        for url in ['/api/sensors/', '/api/twin/info/', '/api/twin/library/']:
+            self.assertEqual(self.client.get(url).status_code, 401, url)
+
+    def test_sign_in_goes_through_geophone(self):
+        resp, post = self.sign_in()
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.json()['user']['email'], 'alice@example.com')
+        self.assertEqual(post.call_args[0][0], 'https://geophone.test/api/auth/google/')
+        self.assertEqual(post.call_args[1]['json'], {'credential': 'tok'})
+        # The GeoPhone session stays on the server.
+        self.assertNotIn('gp-s', resp.content.decode())
+        self.assertEqual(self.client.get('/api/auth/config/').json()['user']['name'], 'Alice A')
+
+    def test_non_geophone_users_are_turned_away(self):
+        reply = _Resp(403, {'error': 'No access grant found', 'code': 'no_access'})
+        with mock.patch('geosensor.auth.requests.post', return_value=reply):
+            resp = _json(self.client, '/api/auth/google/', {'credential': 'tok'})
+        self.assertEqual(resp.status_code, 403)
+        self.assertIn('not a GeoPhone user', resp.json()['message'])
+        self.assertEqual(self.client.get('/api/sensors/').status_code, 401)
+
+    def test_sensor_list_comes_from_geophone_with_the_users_session(self):
+        self.sign_in()
+        with mock.patch('geosensor.auth.requests.get', return_value=_Resp(200, GEOPHONE_SENSORS)) as get:
+            sensors = self.client.get('/api/sensors/').json()['sensors']
+        self.assertEqual(get.call_args[0][0], 'https://geophone.test/api/live/sensors/')
+        self.assertEqual(get.call_args[1]['cookies'], {'sessionid': 'gp-s'})
+        self.assertEqual([s['device_id'] for s in sensors], ['snl097-560'])
+        slot = sensors[0]['slot']
+        _json(self.client, f'/api/sensors/{slot}/claim/')
+        state = self.client.get(f'/api/sensors/{slot}/state/').json()
+        self.assertEqual(state['config']['device_id'], 'snl097-560')
+        self.assertEqual(state['config']['destination'], 'https://geophone.test/api/live/ingest/')
+
+    def test_sensors_not_listed_for_the_user_are_hidden(self):
+        self.sign_in()
+        with mock.patch('geosensor.auth.requests.get', return_value=_Resp(200, [])):
+            self.client.get('/api/sensors/')
+        self.assertEqual(self.client.get('/api/sensors/snl097-560/state/').status_code, 404)
+
+    def test_csrf_is_enforced_on_controls(self):
+        client = Client(enforce_csrf_checks=True)
+        self.assertEqual(_json(client, '/api/auth/google/', {'credential': 'tok'}).status_code, 403)
+
+
+@override_settings(GEOPHONE_URL='', GEOSENSOR_REQUIRE_SIGN_IN=True)
+class DeploymentWithoutGeoPhoneTests(TestCase):
+    def test_a_deployment_never_runs_open(self):
+        client = Client()
+        self.assertTrue(client.get('/api/auth/config/').json()['auth_required'])
+        self.assertEqual(client.get('/api/sensors/').status_code, 401)
+        resp = _json(client, '/api/auth/google/', {'credential': 'tok'})
+        self.assertEqual(resp.status_code, 503)

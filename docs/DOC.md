@@ -18,8 +18,11 @@ Contains the request handlers for the application.
   - Rejects POSTs without a matching `X-Device-Key` header when `LIVE_INGEST_API_KEY` is set (401).
   - Performs simple peak detection (`geosensor/detection.py`): samples above `threshold` (mV, default 0.1) are grouped into one event while hits keep arriving within 1 s.
 
+### `geosensor/hub.py`, `auth.py`
+`hub.py` runs every virtual sensor in the process (`SensorHub`): GeoPhone's registered sensors, created on first use, plus test streams for parallel runs, up to `GEOSENSOR_MAX_SENSORS`. Each sensor has at most one controller; a claim lapses after 60 s without requests from its holder. `auth.py` signs people in through GeoPhone (`/api/auth/google/` with the Google ID token), keeps the GeoPhone session cookies in the server-side session, re-checks `/api/auth/me/` every 5 minutes, and provides `require_user`. Without `GEOPHONE_URL` (and without `GEOSENSOR_REQUIRE_SIGN_IN`) the app runs in local mode with no sign-in.
+
 ### `geosensor/twin.py`, `twin_views.py`, `library.py`
-The sensor twin behind the dashboard. `SensorTwin` runs one virtual sensor in a background thread: live synthesis (`DummyGenerator`) or replay of recorded CSVs (`ReplayReader`, back to back on the logger's own timing), with events injected into either on demand. Every sample goes to a display buffer the dashboard polls (`GET /api/twin/state/?since=<seq>`), through the on-board trigger, and, when a destination is set, to a sender thread that POSTs batches with the `X-Device-Key` from the server's environment. `library.py` lists the replayable CSVs (field-data folder plus uploads), tags files that contain field-log events from `sender/event_catalog.json`, and only resolves files by listed id. Endpoints live under `/api/twin/` (`info`, `state`, `config`, `start`, `stop`, `pause`, `seek`, `trigger`, `test-link`, `library`, `upload`).
+The sensor twin behind the dashboard. `SensorTwin` runs one virtual sensor in a background thread: live synthesis (`DummyGenerator`) or replay of recorded CSVs (`ReplayReader`, back to back on the logger's own timing), with events injected into either on demand. Every sample goes to a display buffer the dashboard polls (`GET /api/twin/state/?since=<seq>`), through the on-board trigger, and, when a destination is set, to a sender thread that POSTs batches with the `X-Device-Key` from the server's environment. `library.py` lists the replayable CSVs (field-data folder plus uploads), tags files that contain field-log events from `sender/event_catalog.json`, and only resolves files by listed id. Sign-in endpoints are under `/api/auth/` (`config`, `google`, `logout`); the sensor list under `/api/sensors/` (plus `add/` for a test stream); one sensor's endpoints under `/api/sensors/<slot>/` (`state` for anyone signed in; `claim`, `release`, and, for the controller only, `config`, `start`, `stop`, `pause`, `seek`, `trigger`, `test-link`, `remove`); shared recordings under `/api/twin/` (`info`, `library`, `upload`). POSTs need Django's CSRF token.
 - **`frontend_view(request)`**
   - Serves the compiled React frontend (`index.html`).
   - Returns a JSON status message if the frontend is not built.
@@ -102,7 +105,7 @@ the same unit as the dummy generator and the ingestion API.
 ## 3. Frontend (`frontend/src/`)
 
 ### `frontend/src/App.jsx` and `components/`
-The sensor twin dashboard. It holds no simulation of its own: it polls `/api/twin/state/` five times a second (`useTwin.js`) and sends commands to `/api/twin/` (`api.js`). All voltages are in millivolts.
+The sensor twin dashboard. It holds no simulation of its own: it polls `/api/sensors/<slot>/state/` five times a second (`useTwin.js`) and sends commands to `/api/twin/` (`api.js`). All voltages are in millivolts.
 
 - `Scope.jsx`: canvas oscilloscope, min/max per pixel column, with injected events shaded, the trigger level dashed, and on-board/server detections marked.
 - `Spectrogram.jsx`: spectrogram of the scope window plus the newest spectrum (`dsp.js` resamples the uneven logger timing onto a uniform grid before the FFT).

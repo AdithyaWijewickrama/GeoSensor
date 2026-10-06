@@ -19,6 +19,7 @@ import queue
 import sys
 import threading
 import time
+import types
 
 import numpy as np
 import requests
@@ -229,18 +230,19 @@ class IncrementalTrigger:
 class SensorTwin:
     """A single virtual geophone. All public methods are thread-safe."""
 
-    def __init__(self):
+    def __init__(self, model=None, device_id='geosensor-twin-01', location_id=1, name=None):
         self.lock = threading.RLock()
-        self.model = event_synth.load_models()
+        self.model = model or load_shared_model()
+        self.name = name or device_id
         self.lsb_volts = self.model['adc']['lsb_volts']
         self.full_scale = self.model['adc']['full_scale_counts']
         self.full_scale_mv = self.full_scale * self.lsb_volts * 1000.0
         self.nominal_dt_ms = event_synth.nominal_dt_ms(self.model['timing'])
         self.rng = np.random.default_rng()
         self.config = {
-            'destination': getattr(settings, 'GEOSENSOR_DESTINATION', '') or '',
-            'device_id': 'geosensor-twin-01',
-            'location_id': 1,
+            'destination': default_destination(),
+            'device_id': device_id,
+            'location_id': location_id,
             'threshold_mv': DEFAULT_THRESHOLD_MV,
             'batch_seconds': 1.0,
             'auto_event_every_s': 0.0,
@@ -273,7 +275,7 @@ class SensorTwin:
         self._last_flush = time.monotonic()
         self._send_q = queue.Queue(maxsize=SEND_QUEUE_BATCHES)
         self._session = requests.Session()
-        self._sender = threading.Thread(target=self._send_loop, name='twin-sender', daemon=True)
+        self._sender = threading.Thread(target=self._send_loop, name=f'twin-sender-{device_id}', daemon=True)
         self._sender.start()
         self.stats = self._fresh_stats()
         self.link = {'sent': 0, 'failed': 0, 'dropped': 0, 'last_status': None, 'last_error': None,
@@ -332,6 +334,9 @@ class SensorTwin:
                 self.log('Sensor key set: GeoPhone will file the data under its registered sensor.'
                          if self._sensor_key else 'Sensor key cleared.')
             return self.public_config()
+
+    def test_link(self, url):
+        return test_destination(url, self._sensor_key)
 
     def public_config(self):
         """The config for the browser, with the sensor key reduced to a hint."""
@@ -709,8 +714,6 @@ class SensorTwin:
             'baseline_rms_uv': round(self.model['baseline']['rms_counts_before_quantization']
                                      * self.lsb_volts * 1e6, 2),
             'model_trained': (self.model.get('trained') or {}).get('fitted_at'),
-            'key_configured': bool(self._sensor_key or getattr(settings, 'LIVE_INGEST_API_KEY', None)),
-            'key_source': 'sensor' if self._sensor_key else ('env' if getattr(settings, 'LIVE_INGEST_API_KEY', None) else None),
         }
 
     def state(self, since_seq=None, since_event=0, since_log=0):
@@ -749,6 +752,8 @@ class SensorTwin:
                 'started_at': self.started_at,
                 'server_time': _now_ms(),
                 'config': self.public_config(),
+                'key_source': 'sensor' if self._sensor_key else (
+                    'env' if getattr(settings, 'LIVE_INGEST_API_KEY', None) else None),
                 'stats': dict(self.stats),
                 'link': dict(self.link),
                 'replay': replay,
@@ -762,22 +767,40 @@ class SensorTwin:
             }
 
 
-_twin = None
-_twin_lock = threading.Lock()
+_model = None
+_model_lock = threading.Lock()
 
 
-def get_twin():
-    global _twin
-    with _twin_lock:
-        if _twin is None:
-            _twin = SensorTwin()
-        return _twin
+def load_shared_model():
+    """The fitted event model, loaded once and shared (read-only) by every sensor twin."""
+    global _model
+    with _model_lock:
+        if _model is None:
+            _model = event_synth.load_models()
+        return _model
 
 
-def test_destination(url):
+def model_info():
+    """Sensor facts and injectable event types; the same for every twin."""
+    model = load_shared_model()
+    lsb = model['adc']['lsb_volts']
+    view = types.SimpleNamespace(model=model, lsb_volts=lsb,
+                                 full_scale_mv=model['adc']['full_scale_counts'] * lsb * 1000.0)
+    return SensorTwin.device(view), SensorTwin.event_catalog(view)
+
+
+def default_destination():
+    """Where a new twin sends: GEOSENSOR_DESTINATION, else GeoPhone's ingest when GEOPHONE_URL is set."""
+    dest = getattr(settings, 'GEOSENSOR_DESTINATION', '') or ''
+    if not dest and getattr(settings, 'GEOPHONE_URL', ''):
+        dest = settings.GEOPHONE_URL.rstrip('/') + '/api/live/ingest/'
+    return dest
+
+
+def test_destination(url, key=None):
     """GETs the destination ingest URL to check it is reachable; returns a short report."""
     headers = {}
-    key = getattr(settings, 'LIVE_INGEST_API_KEY', None)
+    key = key or getattr(settings, 'LIVE_INGEST_API_KEY', None)
     if key:
         headers['X-Device-Key'] = key
     t0 = time.monotonic()

@@ -1,3 +1,13 @@
+---
+title: GeoSensor
+emoji: 📡
+colorFrom: blue
+colorTo: indigo
+sdk: docker
+app_port: 7860
+pinned: false
+---
+
 # GeoSensor
 
 GeoSensor is a real-time geophone vibration monitoring, simulation, and data ingestion platform. It provides an end-to-end pipeline consisting of a Django ingestion and anomaly-detection backend, an interactive React single-page dashboard with real-time waveform visualization, and a versatile Python sender CLI for synthetic noise generation and historical CSV recording replay.
@@ -96,7 +106,42 @@ Settings, all optional, in the project's `.env`:
 | `LIVE_INGEST_API_KEY` | Shared device key: required on this server's ingest, and sent by the twin | unset (no key) |
 | `GEOSENSOR_DATA_DIR` | Folder of field CSVs offered for replay | `D:\Geophone Project\Geophone Data` |
 | `GEOSENSOR_UPLOAD_DIR` | Where CSVs dropped on the dashboard are kept | `uploads/` |
-| `GEOSENSOR_DESTINATION` | Destination ingest URL to start with | blank |
+| `GEOSENSOR_DESTINATION` | Destination ingest URL to start with | blank, or GeoPhone's ingest when `GEOPHONE_URL` is set |
+| `GEOPHONE_URL` | GeoPhone's base URL (where `/api/...` lives). Turns on sign-in through GeoPhone and its sensor list | blank (local mode, no sign-in) |
+| `GOOGLE_CLIENT_ID` | Google OAuth client ID; must be the same one GeoPhone uses | blank |
+| `GEOSENSOR_MAX_SENSORS` | Sensors (registered plus test streams) one server runs at once | `12` |
+| `GEOSENSOR_REQUIRE_SIGN_IN` | Refuse everyone when `GEOPHONE_URL` is missing, instead of running open (set in the Docker image) | `False` |
+| `DJANGO_SECRET_KEY`, `DJANGO_DEBUG`, `DJANGO_HTTPS`, `DJANGO_CSRF_TRUSTED_ORIGINS` | Deployment settings (see below) | development defaults |
+
+### Sensors, sign-in and control
+
+With `GEOPHONE_URL` set, the dashboard opens on a Google sign-in. The token goes to GeoPhone's `/api/auth/google/`, so only people GeoPhone grants access get in; GeoSensor keeps no user list and holds the GeoPhone session on the server only. The sensor bar lists the registered GeoPhone sensors that person may see (`/api/live/sensors/`), plus any **test streams** added for parallel runs.
+
+Anyone signed in can watch any sensor they can see. To change anything they press **Take control**; while they hold it, everyone else sees "Watching, controlled by …" and the controls are disabled. Control lapses a minute after its holder stops polling (closing the tab is enough), and the stream keeps running for the next person to take over. On a phone the waveform stays pinned at the top while you scroll to the event buttons.
+
+---
+
+## Deploying to Hugging Face Spaces
+
+The repo is a ready Docker Space: the front matter at the top of this README sets `sdk: docker` and `app_port: 7860`, and the `Dockerfile` builds the dashboard and runs Django under gunicorn with **one worker process** (the sensors live in its memory).
+
+1. Create a Docker Space and push this repo to it.
+2. In the Space's settings, add these secrets/variables:
+   - `GEOPHONE_URL`: e.g. `https://yourdomain.com`
+   - `GOOGLE_CLIENT_ID`: the same client ID GeoPhone uses
+   - `DJANGO_SECRET_KEY`: `python -c "import secrets; print(secrets.token_urlsafe(50))"`
+   - `DJANGO_CSRF_TRUSTED_ORIGINS`: `https://<owner>-<space>.hf.space`
+   - optionally `GEOSENSOR_DESTINATION` and `LIVE_INGEST_API_KEY`
+3. In Google Cloud Console, add `https://<owner>-<space>.hf.space` to the OAuth client's authorized JavaScript origins.
+
+The Space's disk is wiped on restart, so uploaded CSVs don't persist there, and the local field-data folder doesn't exist. If Google sign-in is blocked inside the huggingface.co page frame, the login screen links to the app in its own tab.
+
+Check the image locally (`DJANGO_HTTPS=False` because there's no HTTPS proxy in front):
+
+```bash
+docker build -t geosensor .
+docker run -p 7860:7860 -e DJANGO_HTTPS=False -e GEOPHONE_URL=... -e GOOGLE_CLIENT_ID=... geosensor
+```
 
 ---
 

@@ -10,20 +10,27 @@ For the full list of settings and their values, see
 https://docs.djangoproject.com/en/6.1/ref/settings/
 """
 
+import os
 from pathlib import Path
+
+from dotenv import load_dotenv
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
+
+# The .env in the project root holds secrets locally; on Hugging Face the Space's
+# secrets arrive as environment variables instead. It is never committed.
+load_dotenv(BASE_DIR / '.env')
 
 
 # Quick-start development settings - unsuitable for production
 # See https://docs.djangoproject.com/en/6.1/howto/deployment/checklist/
 
 # SECURITY WARNING: keep the secret key used in production secret!
-SECRET_KEY = 'django-insecure-9&^^ux&4wrwc^+m!pl#0n2n-$l(3gm-119%n-bslcc_p0$6e&y'
+SECRET_KEY = os.environ.get('DJANGO_SECRET_KEY') or 'django-insecure-9&^^ux&4wrwc^+m!pl#0n2n-$l(3gm-119%n-bslcc_p0$6e&y'
 
 # SECURITY WARNING: don't run with debug turned on in production!
-DEBUG = True
+DEBUG = os.environ.get('DJANGO_DEBUG', 'True') == 'True'
 
 ALLOWED_HOSTS = ['*']
 
@@ -51,8 +58,10 @@ MIDDLEWARE = [
     'django.middleware.clickjacking.XFrameOptionsMiddleware',
 ]
 
+# Only the ingest endpoints take cross-origin requests (sensors posting from elsewhere);
+# the dashboard API is same-origin and carries the sign-in cookie.
 CORS_ALLOW_ALL_ORIGINS = True
-CORS_ALLOW_CREDENTIALS = True
+CORS_URLS_REGEX = r'^/api/(live/ingest|v1/ingest)/?$'
 
 ROOT_URLCONF = 'geosensor.urls'
 
@@ -136,13 +145,6 @@ MAILERS = {
 
 
 # GeoSensor
-# The .env in the project root holds secrets; it is never committed.
-
-import os  # noqa: E402
-
-from dotenv import load_dotenv  # noqa: E402
-
-load_dotenv(BASE_DIR / '.env')
 
 # Shared secret for the X-Device-Key header: checked on this server's own ingest
 # endpoint, and sent by the sensor twin to the destination server (GeoPhone uses
@@ -157,3 +159,30 @@ GEOSENSOR_UPLOAD_DIR = os.environ.get('GEOSENSOR_UPLOAD_DIR', str(BASE_DIR / 'up
 GEOSENSOR_DESTINATION = os.environ.get('GEOSENSOR_DESTINATION', '')
 
 DATA_UPLOAD_MAX_MEMORY_SIZE = 50 * 1024 * 1024
+
+# GeoPhone sign-in. When GEOPHONE_URL is set (e.g. https://yourdomain.com, where /api/... lives),
+# only people GeoPhone grants access can use the app, and its sensor list is offered.
+# GOOGLE_CLIENT_ID must be the same OAuth client GeoPhone verifies tokens against.
+# Without GEOPHONE_URL the app runs in local mode: no sign-in.
+GEOPHONE_URL = os.environ.get('GEOPHONE_URL', '')
+GOOGLE_CLIENT_ID = os.environ.get('GOOGLE_CLIENT_ID', '')
+# How many sensors (registered or test streams) this server runs at once.
+GEOSENSOR_MAX_SENSORS = int(os.environ.get('GEOSENSOR_MAX_SENSORS', '12'))
+# Deployments set this so the app refuses everyone if GEOPHONE_URL is missing, instead of running open.
+GEOSENSOR_REQUIRE_SIGN_IN = os.environ.get('GEOSENSOR_REQUIRE_SIGN_IN') == 'True'
+
+# Sessions live in memory: the app runs as one process, and nothing needs a database.
+SESSION_ENGINE = 'django.contrib.sessions.backends.cache'
+CACHES = {'default': {'BACKEND': 'django.core.cache.backends.locmem.LocMemCache'}}
+SESSION_COOKIE_AGE = 12 * 3600
+
+# Behind Hugging Face's HTTPS proxy. The Space page shows the app in an iframe on
+# huggingface.co, so its cookies have to be SameSite=None (and therefore Secure).
+CSRF_TRUSTED_ORIGINS = [o for o in os.environ.get('DJANGO_CSRF_TRUSTED_ORIGINS', '').split(',') if o]
+if os.environ.get('DJANGO_HTTPS') == 'True':
+    SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
+    SESSION_COOKIE_SECURE = CSRF_COOKIE_SECURE = True
+    SESSION_COOKIE_SAMESITE = CSRF_COOKIE_SAMESITE = 'None'
+    FRAME_ANCESTORS = ['https://huggingface.co']
+    MIDDLEWARE = [m if m != 'django.middleware.clickjacking.XFrameOptionsMiddleware'
+                  else 'geosensor.middleware.FrameAncestorsMiddleware' for m in MIDDLEWARE]
