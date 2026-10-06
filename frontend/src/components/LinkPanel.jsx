@@ -7,6 +7,12 @@ import { api } from '../api';
 export default function LinkPanel({ config, link, device, onConfig, onLog }) {
   const [testing, setTesting] = useState(false);
   const [result, setResult] = useState(null);
+  const [keyDraft, setKeyDraft] = useState('');
+  const keyHint = config?.sensor_key_hint;
+  const saveKey = (value) => {
+    onConfig({ sensor_key: value });
+    setKeyDraft('');
+  };
   const dest = config?.destination ?? '';
   const forwarding = !!dest;
   const healthy = forwarding && link?.last_status && link.last_status < 300;
@@ -65,6 +71,44 @@ export default function LinkPanel({ config, link, device, onConfig, onLog }) {
             {result.ok ? `Reachable · HTTP ${result.status} · ${result.latency_ms} ms` : `Not reachable · ${result.error || `HTTP ${result.status}`}`}
           </div>
         )}
+        <Field
+          label="Sensor key"
+          hint="From GeoPhone › Admin Panel › Sensors. With a key, GeoPhone files the data under that sensor and its station."
+        >
+          <div className="flex gap-1.5">
+            <input
+              type="password"
+              autoComplete="off"
+              className={inputCls}
+              placeholder={keyHint ? `Key set (${keyHint}); paste a new one to replace it` : 'Paste the sensor key'}
+              value={keyDraft}
+              onChange={(e) => setKeyDraft(e.target.value)}
+            />
+            <button
+              type="button"
+              disabled={!keyDraft.trim()}
+              onClick={() => saveKey(keyDraft.trim())}
+              className="px-2.5 rounded-lg border border-slate-700 text-slate-300 hover:bg-slate-800 disabled:opacity-40 text-xs"
+            >
+              Use
+            </button>
+            {keyHint && (
+              <button
+                type="button"
+                onClick={() => saveKey('')}
+                className="px-2.5 rounded-lg border border-slate-700 text-slate-400 hover:bg-slate-800 text-xs"
+              >
+                Clear
+              </button>
+            )}
+          </div>
+        </Field>
+        {link?.sensor && (
+          <div className="text-[11px] text-slate-400">
+            GeoPhone sees this stream as <span className="text-slate-200 font-mono">{link.sensor.device_id}</span>
+            {link.sensor.registered ? ' (registered sensor)' : ' (not registered)'}
+          </div>
+        )}
         <div className="grid grid-cols-2 gap-2">
           <Field label="Device ID">
             <input className={inputCls} value={config?.device_id ?? ''} onChange={(e) => onConfig({ device_id: e.target.value })} />
@@ -99,10 +143,12 @@ export default function LinkPanel({ config, link, device, onConfig, onLog }) {
           </Field>
         </div>
         <div className="flex items-center gap-1.5 text-[11px] text-slate-400">
-          <KeyRound className={`w-3.5 h-3.5 ${device?.key_configured ? 'text-emerald-400' : 'text-slate-500'}`} />
-          {device?.key_configured
-            ? 'X-Device-Key sent from the server’s .env (never shown here)'
-            : 'No LIVE_INGEST_API_KEY in .env, so batches go without a key'}
+          <KeyRound className={`w-3.5 h-3.5 ${device?.key_configured || keyHint ? 'text-emerald-400' : 'text-slate-500'}`} />
+          {keyHint
+            ? 'Sending with the sensor key from GeoPhone (Device ID and Location ID are set by GeoPhone)'
+            : device?.key_configured
+              ? 'X-Device-Key sent from the server’s .env (never shown here)'
+              : 'No sensor key and no LIVE_INGEST_API_KEY in .env, so batches go without a key'}
         </div>
         <div className="grid grid-cols-4 gap-1.5 text-center">
           {[

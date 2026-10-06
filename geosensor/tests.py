@@ -181,6 +181,14 @@ class TwinTests(TestCase):
         self.assertTrue(self.wait_for(lambda: self.twin.stats['peak_mv'] > 1.0))
 
 
+    def test_sensor_key_is_kept_out_of_the_config(self):
+        cfg = self.twin.update_config({'sensor_key': 'gph_abcdefghijklmnopqrstuvwxyz'})
+        self.assertNotIn('sensor_key', cfg)
+        self.assertEqual(cfg['sensor_key_hint'], 'gph_ab…wxyz')
+        self.assertEqual(self.twin.device()['key_source'], 'sensor')
+        self.assertIsNone(self.twin.update_config({'sensor_key': ''})['sensor_key_hint'])
+
+
 class LibraryTests(TestCase):
     def setUp(self):
         self.data = tempfile.mkdtemp()

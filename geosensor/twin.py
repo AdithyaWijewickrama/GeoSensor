@@ -249,6 +249,9 @@ class SensorTwin:
             'replay_speed': 1.0,
             'replay_loop': False,
         }
+        # Sensor key from GeoPhone (Admin > Sensors). Kept out of `config` so it is never
+        # echoed back to the browser; only a short hint is shown.
+        self._sensor_key = None
         self.mode = 'idle'
         self.paused = False
         self._thread = None
@@ -324,7 +327,19 @@ class SensorTwin:
                 cfg['replay_speed'] = min(60.0, max(0.1, float(changes['replay_speed'])))
             if 'replay_loop' in changes:
                 cfg['replay_loop'] = bool(changes['replay_loop'])
-            return dict(cfg)
+            if 'sensor_key' in changes:
+                self._sensor_key = str(changes['sensor_key'] or '').strip() or None
+                self.log('Sensor key set: GeoPhone will file the data under its registered sensor.'
+                         if self._sensor_key else 'Sensor key cleared.')
+            return self.public_config()
+
+    def public_config(self):
+        """The config for the browser, with the sensor key reduced to a hint."""
+        with self.lock:
+            out = dict(self.config)
+            key = self._sensor_key
+            out['sensor_key_hint'] = (f'{key[:6]}…{key[-4:]}' if len(key) > 12 else 'set') if key else None
+            return out
 
     def start_live(self):
         with self.lock:
@@ -622,7 +637,7 @@ class SensorTwin:
         while True:
             dest, payload = self._send_q.get()
             headers = {}
-            key = getattr(settings, 'LIVE_INGEST_API_KEY', None)
+            key = self._sensor_key or getattr(settings, 'LIVE_INGEST_API_KEY', None)
             if key:
                 headers['X-Device-Key'] = key
             t0 = time.monotonic()
@@ -643,6 +658,7 @@ class SensorTwin:
                         self.link['last_error'] = None
                         if isinstance(body, dict):
                             self.link['last_batch_id'] = body.get('batch_id')
+                            self.link['sensor'] = body.get('sensor')
                             for ev in body.get('events') or []:
                                 self._add_event('detected', source='server',
                                                 start_ms=ev.get('start_time'), end_ms=ev.get('end_time'),
@@ -693,7 +709,8 @@ class SensorTwin:
             'baseline_rms_uv': round(self.model['baseline']['rms_counts_before_quantization']
                                      * self.lsb_volts * 1e6, 2),
             'model_trained': (self.model.get('trained') or {}).get('fitted_at'),
-            'key_configured': bool(getattr(settings, 'LIVE_INGEST_API_KEY', None)),
+            'key_configured': bool(self._sensor_key or getattr(settings, 'LIVE_INGEST_API_KEY', None)),
+            'key_source': 'sensor' if self._sensor_key else ('env' if getattr(settings, 'LIVE_INGEST_API_KEY', None) else None),
         }
 
     def state(self, since_seq=None, since_event=0, since_log=0):
@@ -731,7 +748,7 @@ class SensorTwin:
                 'paused': self.paused,
                 'started_at': self.started_at,
                 'server_time': _now_ms(),
-                'config': dict(self.config),
+                'config': self.public_config(),
                 'stats': dict(self.stats),
                 'link': dict(self.link),
                 'replay': replay,
