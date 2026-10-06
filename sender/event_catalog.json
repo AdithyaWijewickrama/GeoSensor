@@ -1,0 +1,71 @@
+{
+  "_about": "Training windows for train_event_models.py. min_episode_peak_counts (optional) drops minor episodes that share a window with the one the class is about. Times are the logger's own clock (naive NZ local time), read off the recorded envelopes and matched to the SNL097.560km field log. The logger clock and the handwritten log disagree by a few minutes, and the 15:14 blast on 6 Aug shows up at 15:27, so each window was placed on the recorded signal rather than copied from the log.",
+  "classes": {
+    "natural_rockfall": {
+      "label": "Natural Rockfall",
+      "description": "Single rock/block impacts on the talus and ballast: sharp onset, 1-3 s coda, energy around 15-25 Hz.",
+      "episode_gap_s": 0,
+      "windows": [
+        ["2026-08-02 10:19:00", "2026-08-02 10:55:00", "log: 1019-1043 ~20 blocks 200-700 mm; 1049-1053 blocks < 300 mm"],
+        ["2026-08-02 12:18:00", "2026-08-02 12:30:00", "log: 1220-1228 400 mm blocks x2"],
+        ["2026-08-02 14:45:00", "2026-08-02 15:50:00", "log: 1450-1548 lots of small blocks < 300 mm"]
+      ]
+    },
+    "block_fall": {
+      "label": "Block Removal",
+      "description": "A large block (15 m3) pulled off the face: a cluster of very large impacts as it breaks up on the talus. (The minute that follows has the 60-80 Hz scaling-bar signature, so it is not part of this class.)",
+      "episode_gap_s": 15,
+      "min_episode_peak_counts": 300,
+      "windows": [
+        ["2026-08-04 14:24:00", "2026-08-04 14:25:00", "log: 1423 H1 downstream block (15 m3) removed, major impact on talus slope"]
+      ]
+    },
+    "blast": {
+      "label": "Block Removal",
+      "description": "Controlled blast: an optional small precursor shot, then a broadband main shot that can reach the ADC full scale, ringing for a few seconds.",
+      "episode_gap_s": 15,
+      "min_episode_peak_counts": 1000,
+      "windows": [
+        ["2026-08-05 13:16:20", "2026-08-05 13:16:50", "log: ~1320 first shot away, impacts 50-100 m from sensor"],
+        ["2026-08-06 15:27:10", "2026-08-06 15:28:00", "log: ~1514 large blast of corner blocks, fly rock 0-100 m from geophone"]
+      ]
+    },
+    "residual_scaling": {
+      "label": "Residual Scaling",
+      "description": "Crew working the face with scaling bars: irregular bursts with a strong 60-80 Hz component, sustained for minutes.",
+      "episode_gap_s": 8,
+      "windows": [
+        ["2026-08-05 10:25:00", "2026-08-05 11:25:00", "log: residual scaling 1012-1148"],
+        ["2026-08-04 14:27:00", "2026-08-04 14:45:00", "log: residual scaling after the 1423 block removal"]
+      ]
+    },
+    "crew_activity": {
+      "label": "Crew Activity",
+      "description": "Crew at the sensor (switching it on/off, checking it, working beside the rail): strong broadband knocks and bursts.",
+      "episode_gap_s": 8,
+      "windows": [
+        ["2026-08-02 08:26:00", "2026-08-02 08:35:30", "sensor installed 0825"],
+        ["2026-08-03 08:12:30", "2026-08-03 08:30:00", "sensor switched on 0826"],
+        ["2026-08-04 08:05:00", "2026-08-04 08:08:30", "sensor switched on 0805"],
+        ["2026-08-05 08:52:00", "2026-08-05 08:58:00", "sensor switched on 0850, iced up, checked for damage"],
+        ["2026-08-07 08:16:00", "2026-08-07 08:22:30", "sensor switched on"]
+      ]
+    },
+    "footsteps": {
+      "label": "Footstep / foot traffic",
+      "description": "Crew walking past the sensor: a train of footfall impulses roughly every 0.5-1 s.",
+      "episode_gap_s": 4,
+      "windows": [
+        ["2026-08-02 17:11:20", "2026-08-02 17:13:44", "log: 1716 crew walking past sensor, sensor turned off"]
+      ]
+    }
+  },
+  "baseline": {
+    "description": "Quiet periods with no logged activity, used for the noise floor, its spectrum and the logger's sample timing.",
+    "windows": [
+      ["2026-08-06 08:16:30", "2026-08-06 08:35:00", "quiet morning"],
+      ["2026-08-02 08:36:00", "2026-08-02 08:45:00", "quiet after installation"],
+      ["2026-08-03 17:15:00", "2026-08-03 17:33:00", "quiet before switch-off"]
+    ]
+  }
+}

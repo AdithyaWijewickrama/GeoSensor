@@ -58,15 +58,28 @@ The main CLI entry point for simulating a geophone.
 - **`main()`**: The script's entry point, dispatching to the selected mode.
 
 ### `sender/dummy_generator.py`
-Logic for generating synthetic sensor noise and events, in millivolts (mV). Recalibrated
-from real recorded geophone CSVs: `BASELINE_RMS_MV = 1.2` (was previously ~50x too quiet,
-at 0.0000235 V) and `SAMPLE_RATE_HZ = 185.0` (the observed real sample spacing).
+Simulated logger stream driven by the fitted models in `sender/event_models.json`. Values
+are whole ADC codes (1 count = 0.256 V / 32767 = 7.8 uV), clipped at full scale, and
+returned in mV (default) or V. The quiet baseline is ~1 count RMS (~8 uV), with the slow
+level wander of the real site. Timestamps follow the logger's measured spacing (~193 Hz on
+average). An earlier note here put the baseline at 1.2 mV and impacts at 50-120 mV; that
+read ADC counts as millivolts. Real impacts are about 0.1-2 mV.
 
 - **`DummyGenerator` (Class)**
-  - `__init__(start_ms, sample_rate_hz, baseline_rms, seed)`: Initializes timing, noise parameters (mV), and RNG.
-  - `trigger_event(amplitude_multiplier, duration_s)`: Schedules a synthetic impact event with exponential decay. With the recalibrated baseline, the default 80x multiplier produces ~90-100mV peaks, matching real recorded impacts.
-  - `next_sample()`: Calculates the next timestamp and voltage value (mV), including Gaussian noise and event envelopes.
-  - `next_batch(n_samples)`: Generates a list of samples.
+  - `__init__(start_ms, sample_rate_hz=None, baseline_rms=None, seed=None, model=None, units='mV')`: `sample_rate_hz` forces a fixed rate instead of the logger's timing.
+  - `trigger_event(event_type='random', gain=1.0, duration_s=None, allowed=None, amplitude_multiplier=80.0)`: Starts an event on the next sample and returns its description (type, label, start/end ms, peak). Types: `natural_rockfall`, `block_fall`, `blast`, `residual_scaling`, `crew_activity`, `footsteps`, `train_passage`, `random`, or the legacy `pulse`.
+  - `next_batch(n_samples)` / `next_sample()`: `(t_ms, value)` samples. `next_batch_counts(n)` returns numpy arrays of times and ADC codes.
+  - `injected`: every event injected so far (used for export labels).
+
+### `sender/event_synth.py`
+Synthesis from the fitted models. Each event type is an episode of sub-events: AR-filtered
+noise under the class's peak-aligned envelope, scaled to a peak drawn from the class's
+log-normal distribution. `train_passage` is a rail-physics model: axle impacts at the
+consist's speed and axle spacing, over rolling noise that swells on approach.
+
+### `sender/train_event_models.py`
+Fits `event_models.json` from the training windows in `event_catalog.json`, reading only
+those windows of the recorded CSVs. `--plot` writes a recorded-vs-synthetic comparison.
 
 ### `sender/csv_replay.py`
 Logic for replaying historical CSV data as a live stream. The source CSVs store `voltage`

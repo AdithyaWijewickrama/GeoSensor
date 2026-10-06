@@ -27,7 +27,11 @@ GeoSensor/
 │   └── package.json
 ├── sender/              # Standalone geophone stream simulator
 │   ├── sender.py        # Main sender CLI entry point
-│   ├── dummy_generator.py # Synthetic baseline noise & pulse generator
+│   ├── dummy_generator.py # Simulated logger stream (timing, ADC, noise, events)
+│   ├── event_synth.py   # Event synthesis from the fitted models
+│   ├── train_event_models.py # Fits event_models.json from recorded CSVs
+│   ├── event_catalog.json # Training windows matched to the field log
+│   ├── event_models.json  # Fitted models loaded at runtime
 │   └── csv_replay.py    # Historical CSV file & folder replay parser
 ├── manage.py            # Django management CLI
 ├── requirements.txt     # Python backend and sender dependencies
@@ -96,22 +100,72 @@ npm run build
 
 The sender can run locally or on a separate machine to stream telemetry into the backend.
 
-### Dummy Mode — Synthetic Signal Generation
+### Dummy Mode — Realistic Simulated Geophone
 
-Generates continuous baseline geophone noise and periodically injects synthetic high-vibration events:
+Streams data that behaves like the real rail-side logger, with events modelled on recordings from the SNL097.560km site (August 2026):
 
 ```bash
-python sender/sender.py --mode dummy \
-  --api-url http://127.0.0.1:8001 \
-  --device-id sensor-01 \
-  --event-every 30 \
-  --event-amplitude 80 \
-  --event-duration 2
+python sender/sender.py --mode dummy   --api-url http://127.0.0.1:8001   --device-id sensor-01   --event-every 30
+
+# Only some event types, twice as strong as recorded
+python sender/sender.py --mode dummy --api-url http://127.0.0.1:8001 --device-id sensor-01   --event-every 20 --event-types natural_rockfall,footsteps,train_passage --event-gain 2
+
+# What can be simulated
+python sender/sender.py --list-events
 ```
 
-- `--event-every 30`: Injects a synthetic anomaly event every 30 seconds (omit for baseline noise only).
-- `--event-amplitude`: Amplitude multiplier for synthetic event peaks (default: `80.0`).
-- `--event-duration`: Duration of the synthetic pulse in seconds (default: `2.0`).
+What the stream mimics:
+- **Timing**: the logger's real sample spacing (mostly 5–6 ms, ~193 Hz on average, with occasional dropouts), in whole milliseconds.
+- **Values**: integer ADC codes from an ADS1115 at ±0.256 V (1 count = 7.8 µV), clipped at full scale. The quiet baseline is about 1 count RMS, and its level wanders slowly as it does in the field.
+- **Events**:
+
+| Type | GeoPhone label | Recorded examples | Typical peak |
+|---|---|---|---|
+| `natural_rockfall` | Natural Rockfall | 67 impacts | 0.2 mV |
+| `residual_scaling` | Residual Scaling | 850 bursts (60–80 Hz scaling bars) | 0.3 mV |
+| `crew_activity` | Crew Activity | 900 knocks/bursts at the sensor | 1 mV |
+| `footsteps` | Footstep / foot traffic | 112 steps | 2 mV |
+| `block_fall` | Block Removal | 1 (15 m³ block, 4 Aug) | 20 mV |
+| `blast` | Block Removal | 2 (5 and 6 Aug) | 140 mV, up to the 256 mV limit |
+| `train_passage` | Train passage | none: rail-physics model | often clips |
+
+Flags:
+- `--event-every`: seconds between events, on average (±50% jitter; omit for baseline only).
+- `--event-types`: a comma-separated list, `random` (the default weighted mix), or `pulse` (the original white-noise burst, still controlled by `--event-amplitude` and `--event-duration`).
+- `--event-gain`: scales event amplitudes (1 = as recorded).
+- `--episode-seconds`: length of episodic events (footsteps, scaling, crew activity).
+- `--units`: `mV` (default) or `V` (the unit of the recorded CSVs).
+- `--seed`: reproducible output.
+- `--rate-hz`: forces a fixed rate instead of the logger's timing.
+
+> Real events are small. Rock impacts are tenths of a millivolt, so a fixed millivolt threshold such as this repo's demo endpoint's 50 mV will miss them. GeoPhone's live detector scores relative to the rolling baseline and does not.
+
+### Export Mode — Labelled Synthetic CSVs
+
+Writes the same simulated stream as one-minute logger CSVs (`timestamp,raw,voltage`, named like the logger's files), plus `labels.csv` with the type, time span and peak of every injected event. Use these to test triage and classifiers against known answers:
+
+```bash
+python sender/sender.py --mode export --out-dir ./synthetic --minutes 60   --event-every 45 --start 2026-08-02T10:00:00 --seed 1
+```
+
+### How the Models Are Trained
+
+`sender/event_models.json` is fitted by `sender/train_event_models.py` from the training windows in `sender/event_catalog.json`. Those windows are matched by hand to the field log, and reading only them keeps the run to about 15 s rather than the whole month of data. For each class it fits:
+- the spectrum, as an autoregressive filter
+- the peak-aligned envelope (rise and decay shapes and times)
+- the peak-amplitude distribution
+- the episode structure: length, gaps between parts, and how the parts compare to the strongest one
+
+It also fits the logger's timing and the baseline noise. To refit, or to add windows as more events are logged:
+
+```bash
+pip install pandas matplotlib   # training only
+python sender/train_event_models.py --data "D:/Geophone Project/Geophone Data" --plot fit_check.png
+```
+
+`--plot` draws a recorded and a synthetic example of each class, with both spectra. Trains are not fitted, because the line was closed while the sensor recorded. Their parameters (speed, consist, axle spacing, amplitude) live in `TRAIN_PASSAGE` in the training script.
+
+Tests: `python -m unittest discover -s sender`.
 
 ### CSV Mode — Historical Data Replay
 
@@ -139,11 +193,11 @@ python sender/sender.py --mode csv \
 
 | Parameter | Description | Default |
 |---|---|---|
-| `--mode` | Simulation mode: `dummy` or `csv` (required) | — |
+| `--mode` | `dummy`, `csv` or `export` (required unless `--list-events`) | — |
 | `--api-url` | Base URL of Django server (e.g. `http://127.0.0.1:8001`) | Required |
 | `--device-id` | Device identifier string | Required |
 | `--location-id` | Optional integer location ID | `None` |
-| `--rate-hz` | Sampling frequency in Hz | `194.0` |
+| `--rate-hz` | Force a fixed sampling rate in Hz | the logger's measured timing |
 | `--batch-seconds` | Batch duration sent per HTTP request | `1.0` |
 | `--api-key` | Optional `X-Device-Key` header authentication | `None` |
 
