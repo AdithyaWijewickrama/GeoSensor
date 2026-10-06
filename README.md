@@ -79,6 +79,27 @@ The Django server will automatically serve the built frontend application from `
 
 ---
 
+## Sensor Twin Dashboard
+
+The dashboard is a digital twin of the SNL097.560km rail-side geophone logger. The virtual sensor runs inside the Django process (`geosensor/twin.py`), so it keeps streaming if the browser is closed; the page shows what it sees and drives it.
+
+- **Live synthesis**: the logger's stream generated in real time from the fitted models in `sender/` (uneven 5-6 ms sample spacing, ~1 ADC count of noise, whole ADC codes on the ±256 mV range).
+- **Replay recordings**: pick any number of field CSVs from `GEOSENSOR_DATA_DIR`, or drop your own onto the panel, and they play back to back on the logger's own timing at 0.25x-30x. Files that the field log places an event in are tagged, and **Field-log events** selects the files around a logged event in one click. Gaps between files from different days are closed up; the panel shows the original logger clock.
+- **Event injector**: fire rockfall, block fall, blast, scaling, crew activity, footsteps or a train passage into either stream, with a distance gain, or schedule random ones.
+- **Scope and spectrogram**: the waveform (min/max per pixel, so no spike is lost) with injected events shaded and trigger detections marked, and a spectrogram with the newest spectrum beside it.
+- **Uplink**: set the destination (GeoPhone's `http://<desktop-ip>:8000/api/live/ingest/`) and the twin forwards its batches there. The `X-Device-Key` header comes from `LIVE_INGEST_API_KEY` in the server's `.env` and is never sent to the browser. Leave it blank to run locally only.
+
+Settings, all optional, in the project's `.env`:
+
+| Variable | Meaning | Default |
+|---|---|---|
+| `LIVE_INGEST_API_KEY` | Shared device key: required on this server's ingest, and sent by the twin | unset (no key) |
+| `GEOSENSOR_DATA_DIR` | Folder of field CSVs offered for replay | `D:\Geophone Project\Geophone Data` |
+| `GEOSENSOR_UPLOAD_DIR` | Where CSVs dropped on the dashboard are kept | `uploads/` |
+| `GEOSENSOR_DESTINATION` | Destination ingest URL to start with | blank |
+
+---
+
 ## Frontend Development (Optional)
 
 If you wish to develop or modify the React dashboard:
@@ -87,7 +108,7 @@ If you wish to develop or modify the React dashboard:
 # Install frontend dependencies
 npm --prefix frontend install
 
-# Start Vite live-reload dev server (runs on port 5173 by default)
+# Start Vite live-reload dev server (port 5173; proxies /api to Django on 8001)
 npm run dev
 
 # Build production bundle into frontend/dist
@@ -138,7 +159,7 @@ Flags:
 - `--seed`: reproducible output.
 - `--rate-hz`: forces a fixed rate instead of the logger's timing.
 
-> Real events are small. Rock impacts are tenths of a millivolt, so a fixed millivolt threshold such as this repo's demo endpoint's 50 mV will miss them. GeoPhone's live detector scores relative to the rolling baseline and does not.
+> Real events are small. Rock impacts are tenths of a millivolt, so a fixed threshold of tens of millivolts misses them; this repo's endpoint and the twin trigger at 0.1 mV by default. GeoPhone's live detector scores relative to the rolling baseline and does not.
 
 ### Export Mode — Labelled Synthetic CSVs
 
@@ -207,7 +228,7 @@ python sender/sender.py --mode csv \
 
 ### `POST /api/live/ingest/` (or `/api/v1/ingest`)
 
-Receives batch readings from physical devices or software simulators.
+Receives batch readings from physical devices or software simulators. When `LIVE_INGEST_API_KEY` is set, the request must carry it in an `X-Device-Key` header or it gets a `401`. Samples above `threshold` (mV, default `0.1`) are grouped into one event while they keep arriving within a second of each other.
 
 #### Request Payload
 ```json
@@ -215,8 +236,8 @@ Receives batch readings from physical devices or software simulators.
   "device_id": "sensor-01",
   "location_id": 10,
   "samples": [
-    { "t": 1727000000000.0, "v": 1.25 },
-    { "t": 1727000000005.1, "v": 85.30 }
+    { "t": 1727000000000.0, "v": 0.008 },
+    { "t": 1727000000005.1, "v": 0.85 }
   ]
 }
 ```
@@ -231,8 +252,8 @@ Receives batch readings from physical devices or software simulators.
   "events": [
     {
       "start_time": 1727000000005.1,
-      "end_time": 1727000001005.1,
-      "peak_score": 85.3,
+      "end_time": 1727000000005.1,
+      "peak_score": 0.85,
       "predicted_label": "High Vibration Anomaly",
       "predicted_confidence": 0.88
     }

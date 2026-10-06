@@ -133,3 +133,27 @@ MAILERS = {
         'BACKEND': 'django.core.mail.backends.console.EmailBackend',
     },
 }
+
+
+# GeoSensor
+# The .env in the project root holds secrets; it is never committed.
+
+import os  # noqa: E402
+
+from dotenv import load_dotenv  # noqa: E402
+
+load_dotenv(BASE_DIR / '.env')
+
+# Shared secret for the X-Device-Key header: checked on this server's own ingest
+# endpoint, and sent by the sensor twin to the destination server (GeoPhone uses
+# the same name). It stays on the server and is never sent to the browser.
+LIVE_INGEST_API_KEY = os.environ.get('LIVE_INGEST_API_KEY') or None
+
+# Field recordings the twin can replay (the logger's one-minute CSVs).
+GEOSENSOR_DATA_DIR = os.environ.get('GEOSENSOR_DATA_DIR', r'D:\Geophone Project\Geophone Data')
+# Where CSVs uploaded from the dashboard are kept.
+GEOSENSOR_UPLOAD_DIR = os.environ.get('GEOSENSOR_UPLOAD_DIR', str(BASE_DIR / 'uploads'))
+# Default ingest URL the twin forwards to, e.g. http://192.168.1.40:8000/api/live/ingest/ (blank = don't forward).
+GEOSENSOR_DESTINATION = os.environ.get('GEOSENSOR_DESTINATION', '')
+
+DATA_UPLOAD_MAX_MEMORY_SIZE = 50 * 1024 * 1024

@@ -3,7 +3,7 @@
 ## Project Overview
 GeoSensor is a real-time vibration monitoring platform. It consists of a Django backend for data ingestion and analysis, a React frontend for visualization, and a Python-based simulator for generating or replaying sensor data.
 
-**Units**: every voltage value in this system — `threshold`, `value`, and each sample's `v` — is in **millivolts (mV)**. The dummy generator and CSV replay were both recalibrated against real recorded geophone CSVs: a baseline noise floor of ~1.2mV, with occasional impact events peaking around 50-120mV.
+**Units**: every voltage value in this system — `threshold`, `value`, and each sample's `v` — is in **millivolts (mV)**. Real recordings have a quiet noise floor of about one ADC count (~8 µV) and rock impacts peaking around 0.15-1.5 mV (see section 2).
 
 ---
 
@@ -15,7 +15,11 @@ Contains the request handlers for the application.
 - **`ingest_view(request)`**
   - Handles data ingestion from physical or simulated devices.
   - Supports `POST` requests with JSON payloads containing `device_id`, `samples`, and optional `threshold`.
-  - Performs simple peak detection: flags anomalies if voltage exceeds the specified `threshold` (default: 50.0).
+  - Rejects POSTs without a matching `X-Device-Key` header when `LIVE_INGEST_API_KEY` is set (401).
+  - Performs simple peak detection (`geosensor/detection.py`): samples above `threshold` (mV, default 0.1) are grouped into one event while hits keep arriving within 1 s.
+
+### `geosensor/twin.py`, `twin_views.py`, `library.py`
+The sensor twin behind the dashboard. `SensorTwin` runs one virtual sensor in a background thread: live synthesis (`DummyGenerator`) or replay of recorded CSVs (`ReplayReader`, back to back on the logger's own timing), with events injected into either on demand. Every sample goes to a display buffer the dashboard polls (`GET /api/twin/state/?since=<seq>`), through the on-board trigger, and, when a destination is set, to a sender thread that POSTs batches with the `X-Device-Key` from the server's environment. `library.py` lists the replayable CSVs (field-data folder plus uploads), tags files that contain field-log events from `sender/event_catalog.json`, and only resolves files by listed id. Endpoints live under `/api/twin/` (`info`, `state`, `config`, `start`, `stop`, `pause`, `seek`, `trigger`, `test-link`, `library`, `upload`).
 - **`frontend_view(request)`**
   - Serves the compiled React frontend (`index.html`).
   - Returns a JSON status message if the frontend is not built.
@@ -97,25 +101,20 @@ the same unit as the dummy generator and the ingestion API.
 
 ## 3. Frontend (`frontend/src/`)
 
-### `frontend/src/App.jsx`
-The primary React component managing the dashboard UI and state.
+### `frontend/src/App.jsx` and `components/`
+The sensor twin dashboard. It holds no simulation of its own: it polls `/api/twin/state/` five times a second (`useTwin.js`) and sends commands to `/api/twin/` (`api.js`). All voltages are in millivolts.
 
-- **`App()` (Component)**
-  - Manages states for logs, connection, generator status, CSV uploads, and chart data. All voltage values are in millivolts (mV).
-  - **Configurations**: `Device ID`, `Location ID`, `Anomaly Threshold (mV)`, `Sample Rate`, `Baseline Noise (mV)`, `Event Amplitude (x)`, `Event Every (s)`, and `Chart Points`.
-  - `addLog(message, type)`: Updates the activity console.
-  - `addDataPoint(value)`: Updates the real-time line chart (auto-scaling y-axis, labeled in mV).
-  - `sendDataToEndpoint(payload, sourceName)`: Delivers browser-generated or replayed data to the backend, including configuration parameters like `threshold`.
-  - `handleToggleConnection()`: Connects or disconnects the dashboard from the ingestion API.
-  - `handleToggleDummy(forceStop)` / `handleTriggerEvent()`: Starts/stops the browser-based generator, which now mirrors `dummy_generator.py`'s model — Gaussian baseline noise (mV) plus decaying-envelope impact events, auto-triggered periodically or fired manually via the "Trigger Event" button.
-  - `handleToggleCsv(forceStop)`: Starts or stops the local CSV file replayer, which rebases the file's real timestamps onto "now" (mirroring `csv_replay.py`) instead of stepping through rows on a fixed timer.
-  - `handleFileUpload(e)`: Parses the uploaded CSV's `voltage` column specifically (previously it could match `raw` instead, and discarded the sign via `Math.abs`), converts volts to millivolts, and keeps each row's real timestamp for accurate replay timing.
+- `Scope.jsx`: canvas oscilloscope, min/max per pixel column, with injected events shaded, the trigger level dashed, and on-board/server detections marked.
+- `Spectrogram.jsx`: spectrogram of the scope window plus the newest spectrum (`dsp.js` resamples the uneven logger timing onto a uniform grid before the FFT).
+- `EventPad.jsx`: inject any fitted event type, set the distance gain and episode length, schedule automatic events.
+- `ReplayPanel.jsx`: library of field and uploaded CSVs by day, multi-select (shift-click ranges, whole days, field-log events), drag-and-drop upload, and replay transport (speed, loop, pause, jump to file).
+- `LinkPanel.jsx`: destination ingest URL, device/location IDs, batch length, trigger level, link counters.
 
 ### `frontend/src/main.jsx`
 The entry point for the React application, mounting the `App` component to the DOM.
 
 ### `frontend/vite.config.js`
-Configuration for the Vite build tool, including plugins for React and Tailwind CSS.
+Configuration for the Vite build tool, including plugins for React and Tailwind CSS, and a dev proxy sending `/api` to Django on port 8001.
 
 ---
 
