@@ -166,6 +166,8 @@ DATA_UPLOAD_MAX_MEMORY_SIZE = 50 * 1024 * 1024
 # Without GEOPHONE_URL the app runs in local mode: no sign-in.
 GEOPHONE_URL = os.environ.get('GEOPHONE_URL', '')
 GOOGLE_CLIENT_ID = os.environ.get('GOOGLE_CLIENT_ID', '')
+# Google's sign-in popup reports back to this page; Django's default 'same-origin' cuts that link.
+SECURE_CROSS_ORIGIN_OPENER_POLICY = 'same-origin-allow-popups'
 # How many sensors (registered or test streams) this server runs at once.
 GEOSENSOR_MAX_SENSORS = int(os.environ.get('GEOSENSOR_MAX_SENSORS', '12'))
 # Deployments set this so the app refuses everyone if GEOPHONE_URL is missing, instead of running open.
