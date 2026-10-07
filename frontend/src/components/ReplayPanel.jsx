@@ -8,10 +8,17 @@ import { Segmented, inputCls } from './ui';
 
 const hhmmss = (iso) => (iso ? iso.slice(11, 19) : '');
 
+const SOURCES = [
+  { value: 'all', label: 'All' },
+  { value: 'files', label: 'Files' },
+  { value: 'geophone', label: 'GeoPhone' },
+];
+
 /**
- * Pick recordings (from the field-data folder or uploaded ones), then replay
- * them through the twin back to back. Files the field log places an event in
- * are tagged, and a logged event can be picked directly.
+ * Pick recordings (from the field-data folder, uploaded ones, or the batches
+ * stored in GeoPhone's database), then replay them through the twin back to
+ * back. Files the field log places an event in are tagged, and a logged event
+ * can be picked directly.
  */
 export default function ReplayPanel({ state, speeds, config, onConfig, onStart, onStop, onLog }) {
   const [lib, setLib] = useState(null);
@@ -22,6 +29,7 @@ export default function ReplayPanel({ state, speeds, config, onConfig, onStart, 
   const [onlyEvents, setOnlyEvents] = useState(false);
   const [dragging, setDragging] = useState(false);
   const [showKnown, setShowKnown] = useState(false);
+  const [source, setSource] = useState('all');
   const lastClicked = useRef(null);
   const fileInput = useRef(null);
 
@@ -44,6 +52,12 @@ export default function ReplayPanel({ state, speeds, config, onConfig, onStart, 
   }, [load]);
 
   const allFiles = useMemo(() => (lib ? lib.days.flatMap((d) => d.files) : []), [lib]);
+  // The field folder and GeoPhone usually hold the same minutes, so offer a source filter when both are listed.
+  const mixed = useMemo(() => new Set(allFiles.map((f) => f.source === 'geophone')).size > 1, [allFiles]);
+  const inSource = useCallback(
+    (f) => !mixed || source === 'all' || (source === 'geophone') === (f.source === 'geophone'),
+    [mixed, source],
+  );
 
   const days = useMemo(() => {
     if (!lib) return [];
@@ -52,11 +66,14 @@ export default function ReplayPanel({ state, speeds, config, onConfig, onStart, 
       .map((d) => ({
         ...d,
         files: d.files.filter(
-          (f) => (!onlyEvents || f.events.length) && (!q || f.name.toLowerCase().includes(q) || f.events.some((e) => e.includes(q))),
+          (f) =>
+            inSource(f) &&
+            (!onlyEvents || f.events.length) &&
+            (!q || f.name.toLowerCase().includes(q) || f.events.some((e) => e.includes(q))),
         ),
       }))
       .filter((d) => d.files.length);
-  }, [lib, query, onlyEvents]);
+  }, [lib, query, onlyEvents, inSource]);
 
   const visible = useMemo(() => days.flatMap((d) => (open.has(d.day) || query ? d.files : [])), [days, open, query]);
 
@@ -100,7 +117,7 @@ export default function ReplayPanel({ state, speeds, config, onConfig, onStart, 
     const s = new Date(`${ev.start}Z`).getTime() - 60_000;
     const e = new Date(`${ev.end}Z`).getTime() + 60_000;
     const ids = allFiles
-      .filter((f) => f.start && new Date(`${f.end}Z`).getTime() > s && new Date(`${f.start}Z`).getTime() < e)
+      .filter((f) => inSource(f) && f.start && new Date(`${f.end}Z`).getTime() > s && new Date(`${f.start}Z`).getTime() < e)
       .map((f) => f.id);
     if (!ids.length) {
       onLog?.(`No recordings cover the ${ev.label} at ${ev.start.replace('T', ' ')}.`, 'warning');
@@ -273,7 +290,10 @@ export default function ReplayPanel({ state, speeds, config, onConfig, onStart, 
         <input ref={fileInput} type="file" accept=".csv" multiple className="hidden" onChange={(e) => { upload(e.target.files); e.target.value = ''; }} />
       </div>
 
+      {lib?.geophone_error && <p className="text-[11px] text-amber-300">{lib.geophone_error}</p>}
+
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-400">
+        {mixed && <Segmented value={source} options={SOURCES} onChange={setSource} />}
         <label className="flex items-center gap-1.5 cursor-pointer">
           <input type="checkbox" checked={onlyEvents} onChange={(e) => setOnlyEvents(e.target.checked)} className="accent-amber-400" />
           Only files with logged events
@@ -318,7 +338,7 @@ export default function ReplayPanel({ state, speeds, config, onConfig, onStart, 
           <div className="p-4 text-sm text-slate-500">Loading recordings…</div>
         ) : !lib.total_files ? (
           <div className="p-4 text-sm text-slate-500 space-y-1">
-            <p>No recordings yet. Drop CSV files here or use Add.</p>
+            <p>No recordings yet. Drop CSV files here or use Add; recordings imported into GeoPhone appear here too.</p>
             {lib.data_dir_setting && !lib.data_dir && (
               <p className="text-[11px]">
                 The field-data folder <span className="font-mono">{lib.data_dir_setting}</span> was not found; set GEOSENSOR_DATA_DIR in .env.
@@ -385,8 +405,16 @@ export default function ReplayPanel({ state, speeds, config, onConfig, onStart, 
                         ))}
                       </span>
                       <span className="ml-auto text-[10px] text-slate-500 shrink-0">
-                        {f.source === 'upload' ? 'uploaded · ' : ''}
-                        {(f.size / 1024).toFixed(0)} KB
+                        {f.source === 'geophone' ? (
+                          <>
+                            GeoPhone · {f.station} · {((f.samples || 0) / 1000).toFixed(1)}k samples
+                          </>
+                        ) : (
+                          <>
+                            {f.source === 'upload' ? 'uploaded · ' : ''}
+                            {(f.size / 1024).toFixed(0)} KB
+                          </>
+                        )}
                       </span>
                       {f.source === 'upload' && (
                         <button

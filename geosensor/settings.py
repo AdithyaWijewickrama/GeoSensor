@@ -170,6 +170,9 @@ GOOGLE_CLIENT_ID = os.environ.get('GOOGLE_CLIENT_ID', '')
 SECURE_CROSS_ORIGIN_OPENER_POLICY = 'same-origin-allow-popups'
 # How many sensors (registered or test streams) this server runs at once.
 GEOSENSOR_MAX_SENSORS = int(os.environ.get('GEOSENSOR_MAX_SENSORS', '12'))
+# The GeoPhone station the field log (sender/event_catalog.json) was written at; only its
+# stored recordings get tagged with the logged events.
+GEOSENSOR_FIELD_LOG_STATION = os.environ.get('GEOSENSOR_FIELD_LOG_STATION', 'SNL')
 # Deployments set this so the app refuses everyone if GEOPHONE_URL is missing, instead of running open.
 GEOSENSOR_REQUIRE_SIGN_IN = os.environ.get('GEOSENSOR_REQUIRE_SIGN_IN') == 'True'
 

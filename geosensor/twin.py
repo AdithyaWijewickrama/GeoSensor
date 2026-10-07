@@ -32,7 +32,9 @@ if SENDER_DIR not in sys.path:
 import event_synth  # noqa: E402
 from dummy_generator import DummyGenerator  # noqa: E402
 
-from geosensor import library  # noqa: E402
+from concurrent.futures import Future  # noqa: E402
+
+from geosensor import library, stored  # noqa: E402
 from geosensor.detection import DEFAULT_THRESHOLD_MV, MERGE_MS  # noqa: E402
 
 TICK_S = 0.1                # how often the twin produces samples
@@ -126,6 +128,40 @@ class ReplayReader:
         self._last_orig = None
         self.has_clock = False
         self.errors = []
+        self._next = None                   # (index, Future) of a stored batch being fetched ahead
+
+    def _read(self, f):
+        if f.get('source') == stored.SOURCE:
+            return stored.load(f, self.lsb)
+        return load_recording(f['path'], self.lsb, self.dt)
+
+    def _fetch(self, index):
+        """Starts fetching file `index` in the background (stored batches come over the network)."""
+        fut = Future()
+
+        def run():
+            try:
+                fut.set_result(self._read(self.files[index]))
+            except BaseException as exc:  # handed to whoever opens the file
+                fut.set_exception(exc)
+        threading.Thread(target=run, daemon=True).start()
+        self._next = (index, fut)
+
+    def _ready(self, index):
+        """False while stored batch `index` is still on its way (its fetch starts here if
+        needed), so the replay thread tries again next tick instead of waiting under the lock."""
+        if index >= len(self.files) or self.files[index].get('source') != stored.SOURCE:
+            return True
+        if not self._next or self._next[0] != index:
+            self._fetch(index)
+        return self._next[1].done()
+
+    def _load(self, index):
+        pending, self._next = self._next, None
+        result = pending[1].result() if pending and pending[0] == index else self._read(self.files[index])
+        if index + 1 < len(self.files) and self.files[index + 1].get('source') == stored.SOURCE:
+            self._fetch(index + 1)
+        return result
 
     @property
     def current(self):
@@ -144,9 +180,8 @@ class ReplayReader:
 
     def _open(self, index):
         while index < len(self.files):
-            f = self.files[index]
             try:
-                t, v, has_clock = load_recording(f['path'], self.lsb, self.dt)
+                t, v, has_clock = self._load(index)
             except (OSError, ValueError) as exc:
                 self.errors.append(str(exc))
                 index += 1
@@ -182,6 +217,8 @@ class ReplayReader:
         """Returns (replay_ms array, mV array) of every sample due by replay_ms, crossing file boundaries."""
         out_t, out_v = [], []
         if self.index == -1:
+            if not self._ready(0):
+                return np.zeros(0), np.zeros(0)
             self._open(0)
         while self._v is not None:
             rt = self._t[self._pos:] + self._offset
@@ -194,7 +231,7 @@ class ReplayReader:
             if self._pos < len(self._v):
                 break
             self._last_orig = float(self._t[-1]) if self.has_clock else None
-            if not self._open(self.index + 1):
+            if not self._ready(self.index + 1) or not self._open(self.index + 1):
                 break
         if not out_t:
             return np.zeros(0), np.zeros(0)
@@ -356,9 +393,14 @@ class SensorTwin:
                      f"({self._gen.baseline_rms * 1000:.1f} uV RMS)", 'success')
             self._start_thread(self._run_live)
 
-    def start_replay(self, file_ids):
+    def start_replay(self, file_ids, stored_files=None):
+        """Replays the listed recordings in order. `stored_files` maps the ids of GeoPhone
+        batches to their entries from stored.resolve(); other ids are library files."""
         files, missing = [], []
         for fid in file_ids:
+            if fid in (stored_files or {}):
+                files.append(stored_files[fid])
+                continue
             try:
                 path = library.resolve(fid)
             except ValueError:

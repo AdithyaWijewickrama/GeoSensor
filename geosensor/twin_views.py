@@ -12,7 +12,7 @@ from django.http import JsonResponse
 from django.views.decorators.csrf import ensure_csrf_cookie
 from django.views.decorators.http import require_GET, require_POST
 
-from geosensor import auth, library
+from geosensor import auth, library, stored
 from geosensor.auth import require_user
 from geosensor.hub import ClaimError, get_hub, slugify
 from geosensor.twin import REPLAY_SPEEDS, model_info
@@ -231,7 +231,12 @@ def start_view(request, sensor):
     if data.get('config'):
         twin.update_config(data['config'])
     if data.get('mode') == 'replay':
-        twin.start_replay(data.get('files') or [])
+        file_ids = [str(f) for f in data.get('files') or []]
+        try:
+            stored_files = stored.resolve(request, file_ids)
+        except (requests.RequestException, ValueError) as exc:
+            return _bad(f'Could not look up GeoPhone recordings ({type(exc).__name__})', status=502)
+        twin.start_replay(file_ids, stored_files)
     elif data.get('mode') == 'live':
         twin.start_live()
     else:
@@ -277,7 +282,23 @@ def test_link_view(request, sensor):
 @require_GET
 @require_user
 def library_view(request):
-    return JsonResponse(library.listing())
+    """The local recordings plus the batches stored in GeoPhone that this user may see."""
+    listing = library.listing()
+    listing['geophone_error'] = None
+    try:
+        extra = stored.files(request)
+    except (requests.RequestException, ValueError) as exc:
+        extra = []
+        listing['geophone_error'] = f'Could not list GeoPhone recordings ({type(exc).__name__})'
+    if extra:
+        days = {d['day']: d['files'] for d in listing['days']}
+        for f in extra:
+            days.setdefault(f['day'], []).append({k: v for k, v in f.items() if k not in ('batch_id', 'zone')})
+        listing['days'] = [{'day': d, 'files': sorted(days[d], key=lambda f: (f['start'] or '', f['name']))}
+                           for d in sorted(days)]
+        listing['total_files'] += len(extra)
+    listing['geophone_files'] = len(extra)
+    return JsonResponse(listing)
 
 
 @require_POST

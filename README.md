@@ -94,7 +94,7 @@ The Django server will automatically serve the built frontend application from `
 The dashboard is a digital twin of the SNL097.560km rail-side geophone logger. The virtual sensor runs inside the Django process (`geosensor/twin.py`), so it keeps streaming if the browser is closed; the page shows what it sees and drives it.
 
 - **Live synthesis**: the logger's stream generated in real time from the fitted models in `sender/` (uneven 5-6 ms sample spacing, ~1 ADC count of noise, whole ADC codes on the ±256 mV range).
-- **Replay recordings**: pick any number of field CSVs from `GEOSENSOR_DATA_DIR`, or drop your own onto the panel, and they play back to back on the logger's own timing at 0.25x-30x. Files that the field log places an event in are tagged, and **Field-log events** selects the files around a logged event in one click. Gaps between files from different days are closed up; the panel shows the original logger clock.
+- **Replay recordings**: pick any number of field CSVs from `GEOSENSOR_DATA_DIR`, or drop your own onto the panel, and they play back to back on the logger's own timing at 0.25x-30x. Files that the field log places an event in are tagged, and **Field-log events** selects the files around a logged event in one click. Gaps between files from different days are closed up; the panel shows the original logger clock. When signed in through GeoPhone, the recordings stored in GeoPhone's database (the stations you have access to) are listed too, on each station's own clock and named like the logger's CSVs; they are fetched one minute-long batch at a time while they play.
 - **Event injector**: fire rockfall, block fall, blast, scaling, crew activity, footsteps or a train passage into either stream, with a distance gain, or schedule random ones.
 - **Scope and spectrogram**: the waveform (min/max per pixel, so no spike is lost) with injected events shaded and trigger detections marked, and a spectrogram with the newest spectrum beside it.
 - **Uplink**: set the destination (GeoPhone's `http://<desktop-ip>:8000/api/live/ingest/`) and the twin forwards its batches there. The `X-Device-Key` header comes from `LIVE_INGEST_API_KEY` in the server's `.env` and is never sent to the browser. Leave it blank to run locally only.
@@ -110,6 +110,7 @@ Settings, all optional, in the project's `.env`:
 | `GEOPHONE_URL` | GeoPhone's base URL (where `/api/...` lives). Turns on sign-in through GeoPhone and its sensor list | blank (local mode, no sign-in) |
 | `GOOGLE_CLIENT_ID` | Google OAuth client ID; must be the same one GeoPhone uses | blank |
 | `GEOSENSOR_MAX_SENSORS` | Sensors (registered plus test streams) one server runs at once | `12` |
+| `GEOSENSOR_FIELD_LOG_STATION` | GeoPhone station whose stored recordings get the field-log event tags | `SNL` |
 | `GEOSENSOR_REQUIRE_SIGN_IN` | Refuse everyone when `GEOPHONE_URL` is missing, instead of running open (set in the Docker image) | `False` |
 | `DJANGO_SECRET_KEY`, `DJANGO_DEBUG`, `DJANGO_HTTPS`, `DJANGO_CSRF_TRUSTED_ORIGINS` | Deployment settings (see below) | development defaults |
 

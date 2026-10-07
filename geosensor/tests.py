@@ -418,3 +418,135 @@ class DeploymentWithoutGeoPhoneTests(TestCase):
         self.assertEqual(client.get('/api/sensors/').status_code, 401)
         resp = _json(client, '/api/auth/google/', {'credential': 'tok'})
         self.assertEqual(resp.status_code, 503)
+
+
+def _utc_ms(iso):
+    import datetime as dt
+    return dt.datetime.fromisoformat(iso).replace(tzinfo=dt.timezone.utc).timestamp() * 1000.0
+
+
+GEOPHONE_LOCATIONS = [
+    {'id': 1, 'name': 'SNL', 'time_zone': 'Pacific/Auckland'},
+    {'id': 2, 'name': 'Elsewhere', 'time_zone': 'UTC'},
+]
+# The 15:27 blast of 6 Aug (logger clock, NZST = UTC+12) at SNL, and the same minute at another station.
+GEOPHONE_BATCHES = [
+    {'id': 57, 'location_id': 1, 'device_id': 'csv-import-loc1', 'sample_count': 11522,
+     'batch_start_ms': _utc_ms('2026-08-06T03:27:00'), 'batch_end_ms': _utc_ms('2026-08-06T03:27:59.950')},
+    {'id': 58, 'location_id': 2, 'device_id': 'other', 'sample_count': 100,
+     'batch_start_ms': _utc_ms('2026-08-06T03:27:00'), 'batch_end_ms': _utc_ms('2026-08-06T03:27:59.950')},
+]
+
+
+def _geophone_get(url, **kwargs):
+    if url.endswith('/api/locations/'):
+        return _Resp(200, GEOPHONE_LOCATIONS)
+    if url.endswith('/api/data-batches/index/'):
+        return _Resp(200, {'batches': GEOPHONE_BATCHES, 'has_more': False})
+    return _Resp(404, {'error': 'not found'})
+
+
+@override_settings(GEOPHONE_URL='https://geophone.test', GOOGLE_CLIENT_ID='cid', GEOSENSOR_DESTINATION='')
+class StoredRecordingTests(TestCase):
+    """Replaying the recordings stored in GeoPhone's database."""
+
+    def setUp(self):
+        _reset_hub()
+        self.data = tempfile.mkdtemp()
+        self.uploads = tempfile.mkdtemp()
+        self.ctx = override_settings(GEOSENSOR_DATA_DIR=self.data, GEOSENSOR_UPLOAD_DIR=self.uploads)
+        self.ctx.enable()
+        self.client = Client()
+        user = {'email': 'alice@example.com', 'name': 'Alice'}
+        reply = _Resp(200, {'status': 'success', 'user': user}, {'sessionid': 'gp-s'})
+        with mock.patch('geosensor.auth.requests.post', return_value=reply):
+            _json(self.client, '/api/auth/google/', {'credential': 'tok'})
+
+    def tearDown(self):
+        _reset_hub()
+        self.ctx.disable()
+        shutil.rmtree(self.data, ignore_errors=True)
+        shutil.rmtree(self.uploads, ignore_errors=True)
+
+    def test_listing_puts_batches_on_the_station_clock(self):
+        with mock.patch('geosensor.auth.requests.get', side_effect=_geophone_get) as get:
+            body = self.client.get('/api/twin/library/').json()
+        self.assertEqual(get.call_args[1]['cookies'], {'sessionid': 'gp-s'})
+        self.assertIsNone(body['geophone_error'])
+        self.assertEqual(body['geophone_files'], 2)
+        files = {f['id']: f for d in body['days'] for f in d['files']}
+        snl = files['geophone:57']
+        # Named like the logger's CSV (after its last sample, NZ time) and tagged from the field log.
+        self.assertEqual(snl['name'], 'SNL 2026-08-06_15-27-59')
+        self.assertEqual((snl['day'], snl['start']), ('2026-08-06', '2026-08-06T15:27:00'))
+        self.assertIn('blast', snl['events'])
+        self.assertEqual(snl['samples'], 11522)
+        # The field log belongs to SNL only.
+        self.assertEqual(files['geophone:58']['events'], [])
+        self.assertEqual(files['geophone:58']['start'], '2026-08-06T03:27:00')
+        self.assertNotIn('gp-s', json.dumps(body))
+
+    def test_listing_survives_geophone_being_down(self):
+        import requests
+        with mock.patch('geosensor.auth.requests.get', side_effect=requests.ConnectionError):
+            resp = self.client.get('/api/twin/library/')
+        self.assertEqual(resp.status_code, 200)
+        self.assertIn('Could not list GeoPhone recordings', resp.json()['geophone_error'])
+
+    def test_load_returns_station_clock_millivolts(self):
+        from geosensor import stored
+        t0 = _utc_ms('2026-08-06T03:27:00')
+        reply = _Resp(200, {'times': [t0 + 5, t0], 'counts': [20, -10], 'lsb': 0.0000625})
+        entry = {'name': 'SNL x', 'batch_id': 57, 'zone': 'Pacific/Auckland',
+                 'base_url': 'https://geophone.test', 'cookies': {'sessionid': 'gp-s'}}
+        with mock.patch('geosensor.stored.requests.get', return_value=reply) as get:
+            t, mv, has_clock = stored.load(entry, 1.0)
+        self.assertEqual(get.call_args[0][0], 'https://geophone.test/api/data-batches/57/samples/')
+        self.assertEqual(get.call_args[1]['cookies'], {'sessionid': 'gp-s'})
+        self.assertTrue(has_clock)
+        local = _utc_ms('2026-08-06T15:27:00')
+        self.assertEqual(list(t), [local, local + 5])
+        self.assertAlmostEqual(mv[0], -10 * 0.0625)
+        with mock.patch('geosensor.stored.requests.get', return_value=_Resp(401, {})):
+            with self.assertRaisesRegex(OSError, 'sign in again'):
+                stored.load(entry, 1.0)
+
+    def test_reader_fetches_stored_batches_ahead_without_blocking(self):
+        import threading
+        import numpy as np
+        from geosensor import stored
+        from geosensor.twin import ReplayReader
+        gate = threading.Event()
+
+        def fake_load(entry, lsb):
+            gate.wait(5)
+            base = entry['batch_id'] * 1000.0
+            return np.array([base, base + 5.0]), np.array([1.0, 2.0]), True
+
+        files = [{'id': f'geophone:{i}', 'name': str(i), 'source': stored.SOURCE, 'batch_id': i} for i in (1, 2)]
+        with mock.patch('geosensor.stored.load', side_effect=fake_load) as load:
+            reader = ReplayReader(files, 1.0, 5.0, 500.0)
+            t, _v = reader.read_until(10_000.0)
+            self.assertEqual(t.size, 0)  # first batch still on its way: nothing yet, and no waiting
+            gate.set()
+            got = []
+            deadline = time.time() + 5
+            while time.time() < deadline and len(got) < 4:
+                t, _v = reader.read_until(10_000.0)
+                got.extend(t.tolist())
+                time.sleep(0.01)
+        self.assertEqual(len(got), 4)  # both batches, back to back
+        self.assertEqual(load.call_count, 2)  # each fetched once, the second one ahead of time
+
+    def test_replay_only_takes_batches_the_user_may_see(self):
+        from geosensor import stored
+        slot = _json(self.client, '/api/sensors/add/', {'name': 'Replay'}).json()['slot']
+        with mock.patch('geosensor.auth.requests.get', side_effect=_geophone_get), \
+                mock.patch.object(stored, 'load', side_effect=OSError('offline in tests')):
+            resp = _json(self.client, f'/api/sensors/{slot}/start/',
+                         {'mode': 'replay', 'files': ['geophone:57', 'geophone:999']})
+            self.assertEqual(resp.status_code, 200)
+            state = self.client.get(f'/api/sensors/{slot}/state/').json()
+            _json(self.client, f'/api/sensors/{slot}/stop/')
+        self.assertEqual([f['id'] for f in state['replay']['files']], ['geophone:57'])
+        self.assertNotIn('gp-s', json.dumps(state))

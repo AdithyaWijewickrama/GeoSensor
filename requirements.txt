@@ -3,3 +3,4 @@ python-dotenv
 django
 django-cors-headers
 numpy
+tzdata
