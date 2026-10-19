@@ -291,6 +291,10 @@ class SensorTwin:
         # Sensor key from GeoPhone (Admin > Sensors). Kept out of `config` so it is never
         # echoed back to the browser; only a short hint is shown.
         self._sensor_key = None
+        # A registered GeoPhone sensor only runs with its own key (it is "activated" by it),
+        # and GeoPhone must confirm the key belongs to this sensor (expected_device_id).
+        self.requires_key = False
+        self.expected_device_id = None
         self.mode = 'idle'
         self.paused = False
         self._thread = None
@@ -383,7 +387,12 @@ class SensorTwin:
             out['sensor_key_hint'] = (f'{key[:6]}…{key[-4:]}' if len(key) > 12 else 'set') if key else None
             return out
 
+    def _require_key(self):
+        if self.requires_key and not self._sensor_key:
+            raise ValueError("Paste this sensor's key from GeoPhone (Admin › Sensors) to activate it.")
+
     def start_live(self):
+        self._require_key()
         with self.lock:
             self._stop_thread()
             self._reset_stream()
@@ -409,6 +418,7 @@ class SensorTwin:
             files.append({'id': fid, 'name': os.path.basename(path), 'path': path})
         if not files:
             raise ValueError('choose at least one CSV file to replay')
+        self._require_key()
         with self.lock:
             self._stop_thread()
             self._reset_stream()
@@ -430,6 +440,23 @@ class SensorTwin:
             self.paused = False
             if was != 'idle':
                 self.log('Sensor stopped.', 'warning')
+
+    def _deactivate(self, reason):
+        """GeoPhone refused the key: stop sending, forget the key, and say why. Called with the lock
+        held from the sender thread, so it signals the stream thread instead of joining it."""
+        self._sensor_key = None
+        self._stop.set()
+        self._thread = None
+        self.mode = 'idle'
+        self.paused = False
+        self._outgoing_t, self._outgoing_v = [], []
+        while True:
+            try:
+                self._send_q.get_nowait()
+            except queue.Empty:
+                break
+        self.link['last_error'] = reason
+        self.log(f'{reason} The sensor was stopped; paste the right key to activate it.', 'error')
 
     def set_paused(self, paused):
         with self.lock:
@@ -706,6 +733,15 @@ class SensorTwin:
                         if isinstance(body, dict):
                             self.link['last_batch_id'] = body.get('batch_id')
                             self.link['sensor'] = body.get('sensor')
+                            seen = body.get('sensor') or {}
+                            if (self.requires_key and self._sensor_key and seen
+                                    and (not seen.get('registered')
+                                         or seen.get('device_id') != self.expected_device_id)):
+                                self._deactivate(
+                                    "GeoPhone doesn't recognise this key."
+                                    if not seen.get('registered') else
+                                    f"That key belongs to GeoPhone sensor {seen.get('device_id')}, not this one.")
+                                continue
                             for ev in body.get('events') or []:
                                 self._add_event('detected', source='server',
                                                 start_ms=ev.get('start_time'), end_ms=ev.get('end_time'),
@@ -718,6 +754,9 @@ class SensorTwin:
                         self.link['failed'] += 1
                         hint = ' (device key missing or wrong)' if resp.status_code in (401, 403) else ''
                         self.link['last_error'] = f'HTTP {resp.status_code}{hint}'
+                        if self.requires_key and resp.status_code in (401, 403) and self._sensor_key:
+                            self._deactivate('GeoPhone rejected this sensor key.')
+                            continue
                         self.log(f'Server answered HTTP {resp.status_code}{hint}', 'error')
             except requests.RequestException as exc:
                 with self.lock:
@@ -796,6 +835,8 @@ class SensorTwin:
                 'config': self.public_config(),
                 'key_source': 'sensor' if self._sensor_key else (
                     'env' if getattr(settings, 'LIVE_INGEST_API_KEY', None) else None),
+                'key_required': self.requires_key,
+                'activated': bool(self._sensor_key) or not self.requires_key,
                 'stats': dict(self.stats),
                 'link': dict(self.link),
                 'replay': replay,

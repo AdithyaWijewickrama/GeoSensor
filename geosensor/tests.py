@@ -550,3 +550,71 @@ class StoredRecordingTests(TestCase):
             _json(self.client, f'/api/sensors/{slot}/stop/')
         self.assertEqual([f['id'] for f in state['replay']['files']], ['geophone:57'])
         self.assertNotIn('gp-s', json.dumps(state))
+
+
+@override_settings(GEOPHONE_URL='https://geophone.test', GOOGLE_CLIENT_ID='cid', GEOSENSOR_DESTINATION='',
+                   LIVE_INGEST_API_KEY=None)
+class SensorKeyActivationTests(TestCase):
+    """A GeoPhone sensor runs only with its own key, and GeoPhone has to agree it's that sensor's key."""
+
+    def setUp(self):
+        _reset_hub()
+        self.client = Client()
+        GeoPhoneSignInTests.sign_in(self)
+        with mock.patch('geosensor.auth.requests.get', return_value=_Resp(200, {'sensors': GEOPHONE_SENSORS})):
+            self.slot = self.client.get('/api/sensors/').json()['sensors'][0]['slot']
+        _json(self.client, f'/api/sensors/{self.slot}/claim/')
+
+    def tearDown(self):
+        _reset_hub()
+
+    def twin(self):
+        from geosensor.hub import get_hub
+        return get_hub().get(self.slot).twin
+
+    def test_needs_the_key_to_start(self):
+        listed = self.client.get(f'/api/sensors/{self.slot}/state/').json()
+        self.assertTrue(listed['key_required'])
+        self.assertFalse(listed['activated'])
+        self.assertTrue(listed['sensor']['needs_key'])
+        resp = _json(self.client, f'/api/sensors/{self.slot}/start/', {'mode': 'live'})
+        self.assertEqual(resp.status_code, 400)
+        self.assertIn('key', resp.json()['message'])
+        _json(self.client, f'/api/sensors/{self.slot}/config/', {'sensor_key': 'gph_right_key_for_snl'})
+        self.assertEqual(_json(self.client, f'/api/sensors/{self.slot}/start/', {'mode': 'live'}).status_code, 200)
+        self.assertTrue(self.client.get(f'/api/sensors/{self.slot}/state/').json()['activated'])
+
+    def _run_with_reply(self, reply):
+        twin = self.twin()
+        twin._session.post = mock.Mock(return_value=reply)
+        _json(self.client, f'/api/sensors/{self.slot}/config/', {'sensor_key': 'gph_some_key_123456'})
+        _json(self.client, f'/api/sensors/{self.slot}/start/', {'mode': 'live'})
+        end = time.monotonic() + 5
+        while time.monotonic() < end and twin._session.post.call_count == 0:
+            time.sleep(0.05)
+        time.sleep(0.2)
+        return twin
+
+    def test_data_is_sent_with_the_sensor_key(self):
+        ok = _Resp(200, {'status': 'success', 'batch_id': 1, 'events': [],
+                         'sensor': {'device_id': 'snl097-560', 'registered': True}})
+        twin = self._run_with_reply(ok)
+        url, = twin._session.post.call_args[0]
+        self.assertEqual(url, 'https://geophone.test/api/live/ingest/')
+        self.assertEqual(twin._session.post.call_args[1]['headers']['X-Device-Key'], 'gph_some_key_123456')
+        self.assertTrue(twin._session.post.call_args[1]['json']['samples'])
+        self.assertEqual(twin.mode, 'live')
+
+    def test_a_key_for_another_sensor_deactivates(self):
+        other = _Resp(200, {'status': 'success', 'batch_id': 1, 'events': [],
+                            'sensor': {'device_id': 'some-other-sensor', 'registered': True}})
+        twin = self._run_with_reply(other)
+        state = self.client.get(f'/api/sensors/{self.slot}/state/').json()
+        self.assertEqual(state['mode'], 'idle')
+        self.assertFalse(state['activated'])
+        self.assertIn('some-other-sensor', state['link']['last_error'])
+
+    def test_an_unknown_key_deactivates(self):
+        twin = self._run_with_reply(_Resp(401, {'error': 'Invalid or missing device key'}))
+        self.assertEqual(twin.mode, 'idle')
+        self.assertIsNone(twin.public_config()['sensor_key_hint'])

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Plus, Lock, Unlock, Eye, Gamepad2, Trash2, MapPin } from 'lucide-react';
+import { Plus, Lock, Unlock, Eye, Gamepad2, Trash2, MapPin, KeyRound } from 'lucide-react';
 import { api } from '../api';
 import { Led } from './ui';
 
@@ -77,6 +77,11 @@ export default function SensorBar({ selected, onSelect, current, onLog }) {
                 </span>
               )}
               {s.virtual && <span className="text-slate-500">test stream</span>}
+              {live.needs_key && (
+                <span className="flex items-center gap-0.5 text-amber-300 shrink-0" title="Needs its key from GeoPhone to run">
+                  <KeyRound className="w-3 h-3" /> key
+                </span>
+              )}
               <span
                 className={`ml-auto flex items-center gap-1 shrink-0 ${mine ? 'text-emerald-300' : taken ? 'text-amber-300' : 'text-slate-500'}`}
               >
@@ -106,7 +111,8 @@ export default function SensorBar({ selected, onSelect, current, onLog }) {
 }
 
 /** The bar under the header: whether you control the selected sensor, and the buttons to change that. */
-export function ControlStrip({ sensor, onChanged, onLog }) {
+export function ControlStrip({ sensor, needsKey, onActivate, onChanged, onLog }) {
+  const [key, setKey] = useState('');
   if (!sensor) return null;
   const mine = sensor.controlled_by_me;
   const taken = sensor.controller && !mine;
@@ -139,6 +145,32 @@ export function ControlStrip({ sensor, onChanged, onLog }) {
               Release control
             </button>
           </span>
+          {needsKey && (
+            <form
+              className="w-full flex flex-wrap items-center gap-2 border-t border-emerald-500/20 pt-2 mt-1"
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (key.trim()) {
+                  onActivate(key.trim());
+                  setKey('');
+                }
+              }}
+            >
+              <KeyRound className="w-4 h-4 text-amber-300" />
+              <span className="text-amber-200 text-xs">This GeoPhone sensor needs its key to run. Copy it from GeoPhone › Admin › Sensors.</span>
+              <input
+                type="password"
+                autoComplete="off"
+                value={key}
+                onChange={(e) => setKey(e.target.value)}
+                placeholder="gph_…"
+                className="flex-1 min-w-[160px] px-3 py-1 border border-slate-700 rounded-lg bg-slate-950 text-slate-200 placeholder-slate-600 text-sm focus:outline-none focus:ring-2 focus:ring-amber-500"
+              />
+              <button type="submit" disabled={!key.trim()} className="px-3 py-1 rounded-lg bg-amber-600 text-white font-semibold hover:bg-amber-500 disabled:opacity-40">
+                Activate
+              </button>
+            </form>
+          )}
         </>
       ) : taken ? (
         <>

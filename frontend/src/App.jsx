@@ -245,7 +245,12 @@ function Dashboard({ slot, onSelect, user, onSignOut }) {
         </header>
 
         <SensorBar selected={slot} onSelect={onSelect} current={sensor} onLog={note} />
-        <ControlStrip sensor={sensor} onLog={note} />
+        <ControlStrip
+          sensor={sensor}
+          needsKey={!!state?.key_required && !state?.activated}
+          onActivate={(key) => api.config({ sensor_key: key }).catch((err) => note(err.message, 'error'))}
+          onLog={note}
+        />
 
         {/* Sensor + scope. On phones only the signal shows here, pinned to the top while you scroll to the controls. */}
         <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 max-lg:sticky max-lg:top-0 max-lg:z-30">

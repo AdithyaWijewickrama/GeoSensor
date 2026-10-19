@@ -52,6 +52,7 @@ class Sensor:
             'controlled_by_me': bool(owner and user_email and owner['email'] == user_email),
             'samples': twin.stats['samples'],
             'sent': twin.link['sent'],
+            'needs_key': twin.requires_key and not twin.public_config()['sensor_key_hint'],
         }
 
 
@@ -84,6 +85,10 @@ class SensorHub:
                 raise ValueError(f'this server runs at most {self.max_sensors} sensors at once')
             twin = SensorTwin(device_id=meta['device_id'], location_id=meta.get('location_id'),
                               name=meta.get('name'))
+            # GeoPhone's registered sensors run only with their own key from GeoPhone.
+            if meta.get('registered') and not meta.get('virtual'):
+                twin.requires_key = True
+                twin.expected_device_id = meta['device_id']
             sensor = Sensor(slot, twin, dict(meta))
             self.sensors[slot] = sensor
             return sensor
