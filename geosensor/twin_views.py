@@ -15,7 +15,7 @@ from django.views.decorators.http import require_GET, require_POST
 from geosensor import auth, library, stored
 from geosensor.auth import require_user
 from geosensor.hub import ClaimError, get_hub, slugify
-from geosensor.twin import REPLAY_SPEEDS, model_info
+from geosensor.twin import IDENTITY_FIELDS, REPLAY_SPEEDS, hint_for, model_info
 
 
 def _body(request):
@@ -66,6 +66,10 @@ def auth_google_view(request):
 
 @require_POST
 def auth_logout_view(request):
+    # Signing out hands back every sensor the person controlled; their idle-stop timers start now.
+    user = auth.current_user(request)
+    if user:
+        get_hub().release_all(user)
     auth.sign_out(request)
     return JsonResponse({'status': 'ok'})
 
@@ -81,27 +85,45 @@ def info_view(request):
 
 
 def _geophone_sensors(request):
-    """Registered GeoPhone sensors the signed-in user may see, as hub metadata. Raises on failure."""
-    resp = auth.geophone_get(request, '/api/live/sensors/')
+    """Every GeoPhone sensor the signed-in user may see, as hub metadata, plus their key hints.
+
+    Admins get GeoPhone's full sensor register (/api/admin/sensors/); everyone else gets
+    the sensors GeoPhone shows them live (/api/live/sensors/: sensors that have a key, or
+    are streaming). Rows without an ingest id are anonymous streams and are skipped.
+    Key hints stay on the server: they let a pasted key be matched to its sensor.
+    Raises on failure.
+    """
+    resp = auth.geophone_get(request, '/api/admin/sensors/')
+    if resp.status_code in (401, 403, 404):
+        resp = auth.geophone_get(request, '/api/live/sensors/')
     resp.raise_for_status()
     rows = resp.json()
     rows = rows.get('sensors', rows) if isinstance(rows, dict) else rows
-    out = []
+    out, hints = [], {}
     for r in rows or []:
-        if not r.get('registered') or not r.get('device_id') or r.get('is_active') is False:
+        if not r.get('device_id') or r.get('id') is None:
             continue
+        placement = r.get('placement') or {}
         out.append({
             'slot': slugify(r['device_id']),
             'name': r.get('name') or r['device_id'],
             'device_id': r['device_id'],
+            'number': r.get('number'),
             'location_id': r.get('location_id'),
             'location_name': r.get('location_name'),
+            'model': r.get('model') or '',
+            'serial_number': r.get('serial_number') or '',
+            'placed_at': placement.get('placed_at'),
             'registered': True,
             'virtual': False,
             'geophone_id': r.get('id'),
-            'has_key': r.get('has_key'),
+            'has_key': bool(r.get('has_key')),
+            'is_active': r.get('is_active') is not False,
         })
-    return out
+        if r.get('key_hint'):
+            hints[r['device_id']] = r['key_hint']
+    out.sort(key=lambda m: (not m['has_key'], not m['is_active'], str(m['name']).lower()))
+    return out, hints
 
 
 @require_GET
@@ -112,7 +134,8 @@ def sensors_view(request):
     listed = []
     if auth.auth_required():
         try:
-            listed = _geophone_sensors(request)
+            listed, hints = _geophone_sensors(request)
+            request.session['key_hints'] = hints
         except (requests.RequestException, ValueError) as exc:
             error = f'Could not load sensors from GeoPhone ({type(exc).__name__})'
         request.session['visible_sensors'] = {m['slot']: m for m in listed}
@@ -221,7 +244,36 @@ def remove_view(request, sensor):
 
 @sensor_view(require_control=True, method='POST')
 def config_view(request, sensor):
-    return JsonResponse({'status': 'ok', 'config': sensor.twin.update_config(_body(request))})
+    changes = _body(request)
+    key = str(changes.get('sensor_key') or '').strip() if 'sensor_key' in changes else None
+    if key:
+        changes['identity'] = _identity_for_key(request, sensor, key)
+    return JsonResponse({'status': 'ok', 'config': sensor.twin.update_config(changes)})
+
+
+def _identity_for_key(request, sensor, key):
+    """Which GeoPhone sensor a pasted key belongs to, so the Uplink details can be filled in.
+
+    A GeoPhone sensor's own slot takes its details from GeoPhone's register; the key must
+    match that sensor's key hint when GeoPhone gave us one. A test stream looks the key up
+    among the sensors the user can see (admins only, as only they get hints); otherwise
+    its details are filled in from GeoPhone's answer to the first batch.
+    Raises ValueError when the key can't be this sensor's.
+    """
+    hint = hint_for(key)
+    hints = request.session.get('key_hints') or {}
+    visible = request.session.get('visible_sensors') or {}
+    if not sensor.meta.get('virtual'):
+        if not sensor.meta.get('has_key', True):
+            raise ValueError('This sensor has no key in GeoPhone yet. Create one in GeoPhone › Admin › Sensors first.')
+        expected = hints.get(sensor.meta['device_id'])
+        if expected and expected != hint:
+            raise ValueError("That isn't this sensor's key (GeoPhone shows a different one).")
+        return {k: sensor.meta.get(k) for k in IDENTITY_FIELDS}
+    for meta in visible.values():
+        if hints.get(meta['device_id']) == hint:
+            return {k: meta.get(k) for k in IDENTITY_FIELDS}
+    return None
 
 
 @sensor_view(require_control=True, method='POST')

@@ -77,10 +77,14 @@ export default function SensorBar({ selected, onSelect, current, onLog }) {
                 </span>
               )}
               {s.virtual && <span className="text-slate-500">test stream</span>}
-              {live.needs_key && (
-                <span className="flex items-center gap-0.5 text-amber-300 shrink-0" title="Needs its key from GeoPhone to run">
-                  <KeyRound className="w-3 h-3" /> key
-                </span>
+              {s.has_key === false ? (
+                <span className="text-slate-500 shrink-0" title="Create a key for it in GeoPhone › Admin › Sensors">no key yet</span>
+              ) : (
+                live.needs_key && (
+                  <span className="flex items-center gap-0.5 text-amber-300 shrink-0" title="Needs its key from GeoPhone to run">
+                    <KeyRound className="w-3 h-3" /> key
+                  </span>
+                )
               )}
               <span
                 className={`ml-auto flex items-center gap-1 shrink-0 ${mine ? 'text-emerald-300' : taken ? 'text-amber-300' : 'text-slate-500'}`}
@@ -111,7 +115,13 @@ export default function SensorBar({ selected, onSelect, current, onLog }) {
 }
 
 /** The bar under the header: whether you control the selected sensor, and the buttons to change that. */
-export function ControlStrip({ sensor, needsKey, onActivate, onChanged, onLog }) {
+function minutesLeft(s) {
+  if (s == null) return null;
+  const m = Math.ceil(s / 60);
+  return m <= 1 ? 'under a minute' : `${m} min`;
+}
+
+export function ControlStrip({ sensor, needsKey, idleStopMinutes, onIdleStop, onActivate, onChanged, onLog }) {
   const [key, setKey] = useState('');
   if (!sensor) return null;
   const mine = sensor.controlled_by_me;
@@ -134,7 +144,18 @@ export function ControlStrip({ sensor, needsKey, onActivate, onChanged, onLog })
         <>
           <Gamepad2 className="w-4 h-4 text-emerald-300" />
           <span className="text-slate-200">You control {sensor.name}. Others can watch.</span>
-          <span className="text-[11px] text-slate-500">Control lapses a minute after you close this page.</span>
+          <label className="flex items-center gap-1.5 text-[11px] text-slate-400">
+            Stop after
+            <input
+              type="number"
+              min="0"
+              max="1440"
+              value={idleStopMinutes ?? 5}
+              onChange={(e) => onIdleStop(e.target.value === '' ? 0 : Number(e.target.value))}
+              className="w-14 px-1.5 py-0.5 border border-slate-700 rounded bg-slate-950 text-slate-200 text-xs"
+            />
+            min with nobody in control (0 = never). You can sign out and it keeps running until then.
+          </label>
           <span className="ml-auto flex gap-2">
             {sensor.virtual && (
               <button type="button" onClick={() => act(api.remove)} className="flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-700 text-slate-400 hover:text-red-300">
@@ -145,7 +166,13 @@ export function ControlStrip({ sensor, needsKey, onActivate, onChanged, onLog })
               Release control
             </button>
           </span>
-          {needsKey && (
+          {needsKey && sensor.has_key === false && (
+            <div className="w-full flex items-center gap-2 border-t border-emerald-500/20 pt-2 mt-1 text-xs text-amber-200">
+              <KeyRound className="w-4 h-4 text-amber-300" />
+              This sensor has no key in GeoPhone yet. Create one in GeoPhone › Admin › Sensors, then paste it here.
+            </div>
+          )}
+          {needsKey && sensor.has_key !== false && (
             <form
               className="w-full flex flex-wrap items-center gap-2 border-t border-emerald-500/20 pt-2 mt-1"
               onSubmit={(e) => {
@@ -182,7 +209,12 @@ export function ControlStrip({ sensor, needsKey, onActivate, onChanged, onLog })
       ) : (
         <>
           <Eye className="w-4 h-4 text-slate-400" />
-          <span className="text-slate-300">Watching {sensor.name}. Nobody is controlling it.</span>
+          <span className="text-slate-300">
+            Watching {sensor.name}. Nobody is controlling it.
+            {sensor.auto_stop_in_s != null && (
+              <span className="text-amber-300"> It stops in {minutesLeft(sensor.auto_stop_in_s)} unless someone takes control.</span>
+            )}
+          </span>
           <button
             type="button"
             onClick={() => act(api.claim)}

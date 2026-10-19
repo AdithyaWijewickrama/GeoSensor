@@ -248,6 +248,8 @@ function Dashboard({ slot, onSelect, user, onSignOut }) {
         <ControlStrip
           sensor={sensor}
           needsKey={!!state?.key_required && !state?.activated}
+          idleStopMinutes={config.idle_stop_minutes}
+          onIdleStop={(minutes) => onConfig({ idle_stop_minutes: minutes })}
           onActivate={(key) => api.config({ sensor_key: key }).catch((err) => note(err.message, 'error'))}
           onLog={note}
         />

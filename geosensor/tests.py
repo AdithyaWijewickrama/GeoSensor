@@ -390,7 +390,7 @@ class GeoPhoneSignInTests(TestCase):
         self.sign_in()
         with mock.patch('geosensor.auth.requests.get', return_value=_Resp(200, GEOPHONE_SENSORS)) as get:
             sensors = self.client.get('/api/sensors/').json()['sensors']
-        self.assertEqual(get.call_args[0][0], 'https://geophone.test/api/live/sensors/')
+        self.assertEqual(get.call_args[0][0], 'https://geophone.test/api/admin/sensors/')
         self.assertEqual(get.call_args[1]['cookies'], {'sessionid': 'gp-s'})
         self.assertEqual([s['device_id'] for s in sensors], ['snl097-560'])
         slot = sensors[0]['slot']
@@ -618,3 +618,133 @@ class SensorKeyActivationTests(TestCase):
         twin = self._run_with_reply(_Resp(401, {'error': 'Invalid or missing device key'}))
         self.assertEqual(twin.mode, 'idle')
         self.assertIsNone(twin.public_config()['sensor_key_hint'])
+
+
+ADMIN_SENSORS = [
+    {'id': 3, 'device_id': 'snl097-560', 'name': 'SNL097.560km', 'number': 3, 'location_id': 1,
+     'location_name': 'Kaikoura', 'model': 'GS-11D', 'serial_number': 'A1', 'is_active': True,
+     'registered': True, 'has_key': True, 'key_hint': 'gph_ri…_snl'},
+    {'id': 4, 'device_id': 'imported-7', 'name': 'Imported 7', 'location_id': 2, 'location_name': 'Ohau',
+     'is_active': True, 'registered': False, 'has_key': False, 'key_hint': None},
+    {'id': 5, 'device_id': 'spare-9', 'name': 'Spare 9', 'location_id': None, 'is_active': True,
+     'registered': True, 'has_key': True, 'key_hint': 'gph_sp…re_9'},
+]
+
+
+def _register_get(admin=True):
+    def get(url, **kwargs):
+        if url.endswith('/api/admin/sensors/'):
+            return _Resp(200, {'sensors': ADMIN_SENSORS}) if admin else _Resp(403, {'error': 'Admin access required'})
+        return _Resp(200, {'sensors': GEOPHONE_SENSORS})
+    return get
+
+
+@override_settings(GEOPHONE_URL='https://geophone.test', GOOGLE_CLIENT_ID='cid', GEOSENSOR_DESTINATION='',
+                   LIVE_INGEST_API_KEY=None)
+class GeoPhoneSensorRegisterTests(TestCase):
+    """The sensor list shows GeoPhone's whole register to admins, and keys fill in the sensor's details."""
+
+    def setUp(self):
+        _reset_hub()
+        self.client = Client()
+        GeoPhoneSignInTests.sign_in(self)
+
+    def tearDown(self):
+        _reset_hub()
+
+    def listed(self, admin=True):
+        with mock.patch('geosensor.auth.requests.get', side_effect=_register_get(admin)):
+            body = self.client.get('/api/sensors/').json()
+        return body['sensors']
+
+    def test_admins_see_every_sensor_including_ones_without_a_key(self):
+        sensors = self.listed()
+        self.assertEqual([s['device_id'] for s in sensors], ['snl097-560', 'spare-9', 'imported-7'])
+        self.assertFalse(sensors[2]['has_key'])
+        self.assertNotIn('gph_', json.dumps(sensors))  # key hints stay on the server
+
+    def test_others_fall_back_to_the_live_list(self):
+        self.assertEqual([s['device_id'] for s in self.listed(admin=False)], ['snl097-560'])
+
+    def test_a_key_fills_in_and_locks_the_details(self):
+        slot = self.listed()[0]['slot']
+        _json(self.client, f'/api/sensors/{slot}/claim/')
+        cfg = _json(self.client, f'/api/sensors/{slot}/config/', {'sensor_key': 'gph_right_key_snl'}).json()['config']
+        self.assertEqual(cfg['identity']['name'], 'SNL097.560km')
+        self.assertEqual(cfg['identity']['location_name'], 'Kaikoura')
+        self.assertEqual(cfg['identity']['serial_number'], 'A1')
+        self.assertEqual(cfg['device_id'], 'snl097-560')
+        # Locked while the key is set ...
+        cfg = _json(self.client, f'/api/sensors/{slot}/config/', {'device_id': 'other', 'location_id': 9}).json()['config']
+        self.assertEqual((cfg['device_id'], cfg['location_id']), ('snl097-560', 1))
+        # ... and editable again once it's cleared.
+        _json(self.client, f'/api/sensors/{slot}/config/', {'sensor_key': ''})
+        cfg = _json(self.client, f'/api/sensors/{slot}/config/', {'device_id': 'other'}).json()['config']
+        self.assertEqual(cfg['device_id'], 'other')
+        self.assertIsNone(cfg['identity'])
+
+    def test_another_sensors_key_is_refused(self):
+        slot = self.listed()[0]['slot']
+        _json(self.client, f'/api/sensors/{slot}/claim/')
+        resp = _json(self.client, f'/api/sensors/{slot}/config/', {'sensor_key': 'gph_spare_key_re_9'})
+        self.assertEqual(resp.status_code, 400)
+        self.assertIn("isn't this sensor's key", resp.json()['message'])
+
+    def test_a_sensor_without_a_key_cant_be_activated(self):
+        slot = [s for s in self.listed() if s['device_id'] == 'imported-7'][0]['slot']
+        _json(self.client, f'/api/sensors/{slot}/claim/')
+        resp = _json(self.client, f'/api/sensors/{slot}/config/', {'sensor_key': 'gph_whatever_12345'})
+        self.assertEqual(resp.status_code, 400)
+        self.assertIn('no key in GeoPhone', resp.json()['message'])
+
+    def test_a_test_stream_takes_the_details_of_the_sensor_its_key_belongs_to(self):
+        self.listed()
+        slot = _json(self.client, '/api/sensors/add/').json()['slot']
+        cfg = _json(self.client, f'/api/sensors/{slot}/config/', {'sensor_key': 'gph_spare_key_re_9'}).json()['config']
+        self.assertEqual(cfg['identity']['device_id'], 'spare-9')
+        self.assertEqual(cfg['device_id'], 'spare-9')
+
+    def test_signing_out_releases_control(self):
+        slot = self.listed()[0]['slot']
+        _json(self.client, f'/api/sensors/{slot}/claim/')
+        with mock.patch('geosensor.auth.requests.post', return_value=_Resp(200, {})):
+            _json(self.client, '/api/auth/logout/')
+        from geosensor.hub import get_hub
+        self.assertIsNone(get_hub().get(slot).owner)
+
+
+class IdleStopTests(TestCase):
+    def setUp(self):
+        from geosensor.hub import SensorHub
+        self.hub = SensorHub()
+        self.sensor = self.hub.add_virtual()
+        self.alice = {'email': 'alice@x', 'name': 'Alice'}
+
+    def tearDown(self):
+        self.sensor.twin.stop()
+
+    def test_stops_after_the_set_minutes_with_nobody_in_control(self):
+        from geosensor import hub as hubmod
+        self.hub.claim(self.sensor.slot, self.alice)
+        self.sensor.twin.update_config({'idle_stop_minutes': 2})
+        self.sensor.twin.start_live()
+        now = time.monotonic()
+        self.assertEqual(self.hub.stop_unattended(now), [])  # Alice is in control
+        self.assertIsNone(self.sensor.summary()['auto_stop_in_s'])
+        # Alice closes the tab: her claim lapses after the TTL, then the 2 minutes run.
+        lapse = self.sensor.heartbeat + hubmod.CLAIM_TTL_S
+        self.assertEqual(self.hub.stop_unattended(lapse + 60), [])
+        self.assertAlmostEqual(self.sensor.auto_stop_in(lapse + 60), 60, delta=1)
+        self.assertEqual(self.hub.stop_unattended(lapse + 121), [self.sensor.slot])
+        self.assertEqual(self.sensor.twin.mode, 'idle')
+
+    def test_release_starts_the_countdown_and_zero_means_never(self):
+        self.hub.claim(self.sensor.slot, self.alice)
+        self.sensor.twin.start_live()
+        self.assertEqual(self.sensor.twin.config['idle_stop_minutes'], 5)
+        self.hub.release(self.sensor.slot, self.alice)
+        released = time.monotonic()
+        self.assertEqual(self.hub.stop_unattended(released + 299), [])
+        self.sensor.twin.update_config({'idle_stop_minutes': 0})
+        self.assertEqual(self.hub.stop_unattended(released + 3600), [])
+        self.assertEqual(self.sensor.twin.mode, 'live')

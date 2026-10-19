@@ -9,6 +9,9 @@ export default function LinkPanel({ config, link, device, onConfig, onLog }) {
   const [result, setResult] = useState(null);
   const [keyDraft, setKeyDraft] = useState('');
   const keyHint = config?.sensor_key_hint;
+  // With a key, GeoPhone decides the sensor's identity: show it and lock the fields.
+  const locked = !!keyHint;
+  const identity = keyHint ? config?.identity : null;
   const saveKey = (value) => {
     onConfig({ sensor_key: value });
     setKeyDraft('');
@@ -109,13 +112,39 @@ export default function LinkPanel({ config, link, device, onConfig, onLog }) {
             {link.sensor.registered ? ' (registered sensor)' : ' (not registered)'}
           </div>
         )}
+        {identity && (
+          <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 text-[11px] bg-emerald-500/5 border border-emerald-500/30 rounded-lg px-3 py-2">
+            {[
+              ['Sensor', identity.name],
+              ['Device ID', identity.device_id],
+              ['Number', identity.number],
+              ['Station', identity.location_name || (identity.location_id != null ? `#${identity.location_id}` : null)],
+              ['Model', identity.model],
+              ['Serial', identity.serial_number],
+              ['Placed', identity.placed_at ? String(identity.placed_at).slice(0, 10) : null],
+            ]
+              .filter(([, v]) => v !== null && v !== undefined && v !== '')
+              .map(([k, v]) => (
+                <div key={k} className="contents">
+                  <dt className="text-slate-500">{k}</dt>
+                  <dd className="text-slate-200 font-mono truncate">{v}</dd>
+                </div>
+              ))}
+          </dl>
+        )}
         <div className="grid grid-cols-2 gap-2">
-          <Field label="Device ID">
-            <input className={inputCls} value={config?.device_id ?? ''} onChange={(e) => onConfig({ device_id: e.target.value })} />
+          <Field label="Device ID" hint={locked ? 'Set by the key; clear it to edit' : undefined}>
+            <input
+              className={inputCls}
+              disabled={locked}
+              value={config?.device_id ?? ''}
+              onChange={(e) => onConfig({ device_id: e.target.value })}
+            />
           </Field>
           <Field label="Location ID">
             <input
               type="number"
+              disabled={locked}
               className={inputCls}
               value={config?.location_id ?? ''}
               onChange={(e) => onConfig({ location_id: e.target.value === '' ? null : Number(e.target.value) })}

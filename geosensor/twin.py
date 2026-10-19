@@ -287,7 +287,12 @@ class SensorTwin:
             'event_gain': 1.0,
             'replay_speed': 1.0,
             'replay_loop': False,
+            # Stop the stream after this many minutes with nobody in control (0 = never).
+            'idle_stop_minutes': DEFAULT_IDLE_STOP_MINUTES,
         }
+        # The GeoPhone sensor the pasted key belongs to (name, device id, station...), shown
+        # read-only in the Uplink panel; None while there's no key or it isn't known yet.
+        self.identity = None
         # Sensor key from GeoPhone (Admin > Sensors). Kept out of `config` so it is never
         # echoed back to the browser; only a short hint is shown.
         self._sensor_key = None
@@ -348,6 +353,21 @@ class SensorTwin:
         """Applies the known keys of `changes`; returns the new config."""
         with self.lock:
             cfg = self.config
+            if 'sensor_key' in changes:
+                self._sensor_key = str(changes['sensor_key'] or '').strip() or None
+                self.identity = changes.get('identity') if self._sensor_key else None
+                if self.identity:
+                    cfg['device_id'] = self.identity['device_id']
+                    cfg['location_id'] = self.identity.get('location_id')
+                elif not self._sensor_key and self.expected_device_id:
+                    cfg['device_id'] = self.expected_device_id
+                self.log('Sensor key set: GeoPhone will file the data under its registered sensor.'
+                         if self._sensor_key else 'Sensor key cleared.')
+            # With a key, GeoPhone decides who the sensor is and where it stands.
+            if self._sensor_key:
+                changes = {k: v for k, v in changes.items() if k not in ('device_id', 'location_id')}
+            if 'idle_stop_minutes' in changes:
+                cfg['idle_stop_minutes'] = min(1440.0, max(0.0, float(changes['idle_stop_minutes'] or 0)))
             if 'destination' in changes:
                 cfg['destination'] = str(changes['destination'] or '').strip()
             if 'device_id' in changes:
@@ -370,10 +390,6 @@ class SensorTwin:
                 cfg['replay_speed'] = min(60.0, max(0.1, float(changes['replay_speed'])))
             if 'replay_loop' in changes:
                 cfg['replay_loop'] = bool(changes['replay_loop'])
-            if 'sensor_key' in changes:
-                self._sensor_key = str(changes['sensor_key'] or '').strip() or None
-                self.log('Sensor key set: GeoPhone will file the data under its registered sensor.'
-                         if self._sensor_key else 'Sensor key cleared.')
             return self.public_config()
 
     def test_link(self, url):
@@ -384,7 +400,8 @@ class SensorTwin:
         with self.lock:
             out = dict(self.config)
             key = self._sensor_key
-            out['sensor_key_hint'] = (f'{key[:6]}…{key[-4:]}' if len(key) > 12 else 'set') if key else None
+            out['sensor_key_hint'] = (hint_for(key) if len(key) > 12 else 'set') if key else None
+            out['identity'] = self.identity
             return out
 
     def _require_key(self):
@@ -445,6 +462,9 @@ class SensorTwin:
         """GeoPhone refused the key: stop sending, forget the key, and say why. Called with the lock
         held from the sender thread, so it signals the stream thread instead of joining it."""
         self._sensor_key = None
+        self.identity = None
+        if self.expected_device_id:
+            self.config['device_id'] = self.expected_device_id
         self._stop.set()
         self._thread = None
         self.mode = 'idle'
@@ -734,6 +754,15 @@ class SensorTwin:
                             self.link['last_batch_id'] = body.get('batch_id')
                             self.link['sensor'] = body.get('sensor')
                             seen = body.get('sensor') or {}
+                            # A test stream with a key: GeoPhone's answer says which sensor it is.
+                            if (not self.requires_key and self._sensor_key and seen.get('registered')
+                                    and not self.identity):
+                                self.identity = {'device_id': seen.get('device_id'),
+                                                 'location_id': seen.get('location_id'),
+                                                 'name': seen.get('device_id')}
+                                self.config['device_id'] = seen.get('device_id')
+                                self.config['location_id'] = seen.get('location_id')
+                                self.log(f"GeoPhone identified the key as sensor {seen.get('device_id')}.")
                             if (self.requires_key and self._sensor_key and seen
                                     and (not seen.get('registered')
                                          or seen.get('device_id') != self.expected_device_id)):
@@ -861,6 +890,17 @@ def load_shared_model():
         if _model is None:
             _model = event_synth.load_models()
         return _model
+
+
+DEFAULT_IDLE_STOP_MINUTES = 5.0
+IDENTITY_FIELDS = ('name', 'device_id', 'number', 'location_id', 'location_name', 'model', 'serial_number',
+                   'placed_at')
+
+
+def hint_for(key):
+    """The same short form of a key GeoPhone shows (first 6 and last 4 characters)."""
+    key = str(key).strip()
+    return f'{key[:6]}…{key[-4:]}' if len(key) > 12 else '…'
 
 
 def model_info():
